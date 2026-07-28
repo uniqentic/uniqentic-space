@@ -1,0 +1,262 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Organizations ───────────────────────────────────────────────────
+
+model Organization {
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique
+  plan      String   @default("free")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users     User[]
+  mailboxes Mailbox[]
+  apiKeys   ApiKey[]
+  filters   FilterRule[]
+  invitations Invitation[]
+  auditLogs AuditLog[]
+
+  @@map("organizations")
+}
+
+// ─── Users ───────────────────────────────────────────────────────────
+
+model User {
+  id            String   @id @default(uuid())
+  email         String   @unique
+  name          String
+  passwordHash  String?
+  avatarUrl     String?
+  role          UserRole @default(MEMBER)
+  orgId         String
+  emailVerified Boolean  @default(false)
+  twoFaEnabled  Boolean  @default(false)
+  twoFaSecret   String?
+  lastActiveAt  DateTime @default(now())
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  organization Organization  @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  sessions     Session[]
+  apiKeys      ApiKey[]
+  auditLogs    AuditLog[]    @relation("ActorAudit")
+
+  @@index([orgId])
+  @@map("users")
+}
+
+enum UserRole {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+// ─── Sessions ────────────────────────────────────────────────────────
+
+model Session {
+  id        String   @id @default(uuid())
+  userId    String
+  token     String   @unique
+  device    String?
+  ipAddress String?
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+// ─── Mailboxes ───────────────────────────────────────────────────────
+
+model Mailbox {
+  id             String         @id @default(uuid())
+  orgId          String
+  displayName    String
+  email          String
+  imapHost       String
+  imapPort       Int            @default(993)
+  imapSecurity   SecurityType   @default(SSL)
+  smtpHost       String
+  smtpPort       Int            @default(465)
+  smtpSecurity   SecurityType   @default(SSL)
+  authType       AuthType       @default(PASSWORD)
+  credentialRef  String?        // encrypted blob reference
+  status         MailboxStatus  @default(SYNCING)
+  lastSyncedAt   DateTime?
+  dailySendLimit Int?
+  tag            String?
+  folderScope    String?        // "All" or comma-separated
+  signature      String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  messages     Message[]
+  labels       Label[]
+
+  @@unique([orgId, email])
+  @@index([orgId])
+  @@map("mailboxes")
+}
+
+enum SecurityType {
+  SSL
+  TLS
+  STARTTLS
+  NONE
+}
+
+enum AuthType {
+  PASSWORD
+  APP_PASSWORD
+  OAUTH2
+}
+
+enum MailboxStatus {
+  SYNCED
+  SYNCING
+  NEEDS_REAUTH
+  ERROR
+}
+
+// ─── Messages ────────────────────────────────────────────────────────
+
+model Message {
+  id             String   @id @default(uuid())
+  mailboxId      String
+  folder         String   @default("INBOX")
+  threadId       String?
+  fromName       String?
+  fromEmail      String
+  toRecipients   String   // JSON array
+  ccRecipients   String?  // JSON array
+  subject        String?
+  snippet        String?  @db.Text
+  bodyRef        String?  // S3 key or inline
+  hasAttachments Boolean  @default(false)
+  isRead         Boolean  @default(false)
+  isStarred      Boolean  @default(false)
+  isDraft        Boolean  @default(false)
+  labels         String[] @default([])
+  receivedAt     DateTime @default(now())
+  uid            Int?     // IMAP UID
+  msgid          String?  // Message-ID header
+
+  mailbox Mailbox @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+
+  @@unique([mailboxId, uid])
+  @@index([mailboxId, folder])
+  @@index([mailboxId, threadId])
+  @@index([mailboxId, receivedAt])
+  @@map("messages")
+}
+
+// ─── Labels ──────────────────────────────────────────────────────────
+
+model Label {
+  id        String @id @default(uuid())
+  mailboxId String
+  name      String
+  color     String @default("#2563EB")
+  type      String @default("user") // "user" or "system"
+
+  mailbox Mailbox @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+
+  @@unique([mailboxId, name])
+  @@map("labels")
+}
+
+// ─── Filters & Rules ─────────────────────────────────────────────────
+
+model FilterRule {
+  id         String   @id @default(uuid())
+  orgId      String
+  name       String
+  conditions String   // JSON: { field, operator, value }[]
+  actions    String   // JSON: { type, params }[]
+  enabled    Boolean  @default(true)
+  priority   Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@map("filter_rules")
+}
+
+// ─── API Keys ────────────────────────────────────────────────────────
+
+model ApiKey {
+  id          String   @id @default(uuid())
+  orgId       String
+  userId      String
+  name        String
+  keyHash     String   // bcrypt hash of the raw key
+  keyPrefix   String   // first 8 chars for identification
+  scopes      String[] // ["read", "send", "manage-mailboxes", "admin"]
+  lastUsedAt  DateTime?
+  expiresAt   DateTime?
+  createdAt   DateTime @default(now())
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([keyHash])
+  @@map("api_keys")
+}
+
+// ─── Invitations ─────────────────────────────────────────────────────
+
+model Invitation {
+  id          String          @id @default(uuid())
+  orgId       String
+  email       String
+  role        UserRole        @default(MEMBER)
+  token       String          @unique
+  invitedBy   String
+  status      InvStatus       @default(PENDING)
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  createdAt   DateTime        @default(now())
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, status])
+  @@map("invitations")
+}
+
+enum InvStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  REVOKED
+}
+
+// ─── Audit Log ───────────────────────────────────────────────────────
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  orgId     String
+  actorId   String?
+  action    String
+  target    String?
+  details   String?  @db.Text
+  ipAddress String?
+  createdAt DateTime @default(now())
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  actor        User?        @relation("ActorAudit", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([orgId, createdAt])
+  @@map("audit_logs")
+}
