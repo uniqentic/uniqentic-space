@@ -13,13 +13,19 @@ import { useAppStore } from "@/lib/store";
 
 export default function Home() {
   const router = useRouter();
-  const { isAuthenticated, setCommandPaletteOpen } = useAppStore();
+  const { isAuthenticated, authLoading, checkAuth, setCommandPaletteOpen } = useAppStore();
 
+  // Check auth on mount — validates stored token and loads user data
   useEffect(() => {
-    if (!isAuthenticated) {
+    checkAuth();
+  }, [checkAuth]);
+
+  // Redirect to login when auth is confirmed as invalid
+  useEffect(() => {
+    if (!authLoading && !isAuthenticated) {
       router.replace("/login");
     }
-  }, [isAuthenticated, router]);
+  }, [isAuthenticated, authLoading, router]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -32,12 +38,17 @@ export default function Home() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [setCommandPaletteOpen]);
 
-  if (!isAuthenticated) {
+  // Show spinner while checking auth
+  if (authLoading) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-bg">
         <div className="w-8 h-8 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
       </div>
     );
+  }
+
+  if (!isAuthenticated) {
+    return null;
   }
 
   return (
@@ -51,9 +62,9 @@ export default function Home() {
       <Sidebar />
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
         <TopBar />
-        <div className="flex-1 flex overflow-hidden">
+        <div className="flex-1 flex min-h-0 overflow-hidden">
           <MessageList />
           <ThreadView />
         </div>

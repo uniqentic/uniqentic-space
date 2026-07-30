@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import { useAppStore } from "@/lib/store";
 import { NavItem } from "@/lib/types";
-import { mockLabels } from "@/lib/mock-data";
 
 const navItems: { id: NavItem; label: string; icon: React.ReactNode }[] = [
   { id: "inbox", label: "Inbox", icon: <Inbox size={18} /> },
@@ -28,6 +27,14 @@ const navItems: { id: NavItem; label: string; icon: React.ReactNode }[] = [
   { id: "spam", label: "Spam", icon: <AlertTriangle size={18} /> },
   { id: "trash", label: "Trash", icon: <Trash2 size={18} /> },
   { id: "archive", label: "Archive", icon: <Archive size={18} /> },
+];
+
+const defaultLabels = [
+  { name: "Important", color: "#EF4444" },
+  { name: "Sales", color: "#2563EB" },
+  { name: "Support", color: "#F59E0B" },
+  { name: "Internal", color: "#8B5CF6" },
+  { name: "Finance", color: "#10B981" },
 ];
 
 export default function Sidebar() {
@@ -80,8 +87,11 @@ export default function Sidebar() {
         </p>
       </div>
 
+      {/* Scrollable area: All Inboxes + Mailbox List + Nav */}
+      <nav className="flex-1 min-h-0 overflow-y-auto px-3">
+
       {/* All Inboxes */}
-      <div className="px-3 mb-1">
+      <div className="mb-1">
         <button
           onClick={() => {
             setActiveMailbox(null);
@@ -102,7 +112,7 @@ export default function Sidebar() {
       </div>
 
       {/* Mailbox List */}
-      <div className="px-3 mb-3">
+      <div className="mb-3">
         <div className="text-[10px] uppercase tracking-wider text-muted/60 px-3 mb-1.5 font-medium">
           Accounts
         </div>
@@ -141,7 +151,6 @@ export default function Sidebar() {
       <div className="h-px bg-border mx-4 mb-2" />
 
       {/* Primary Nav */}
-      <nav className="flex-1 overflow-y-auto px-3">
         <div className="text-[10px] uppercase tracking-wider text-muted/60 px-3 mb-1.5 font-medium">
           Navigation
         </div>
@@ -188,9 +197,9 @@ export default function Sidebar() {
         <div className="text-[10px] uppercase tracking-wider text-muted/60 px-3 mb-1.5 font-medium">
           Labels
         </div>
-        {mockLabels.map((label) => (
+        {defaultLabels.map((label) => (
           <div
-            key={label.id}
+            key={label.name}
             className="flex items-center gap-2.5 px-3 py-1.5 text-[13px] text-muted hover:text-white transition-glass cursor-pointer rounded-xl hover:bg-white/[0.03]"
           >
             <span
@@ -198,7 +207,6 @@ export default function Sidebar() {
               style={{ background: label.color }}
             />
             <span className="font-medium">{label.name}</span>
-            <span className="ml-auto text-[10px] text-muted">{label.count}</span>
           </div>
         ))}
       </nav>

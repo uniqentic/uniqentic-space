@@ -4,14 +4,13 @@ import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Plus,
-  Pencil,
   Trash2,
   Wifi,
   WifiOff,
   RefreshCw,
-  ChevronDown,
   X,
   Check,
+  AlertCircle,
 } from "lucide-react";
 import { useAppStore } from "@/lib/store";
 import { Mailbox } from "@/lib/types";
@@ -32,13 +31,89 @@ function StatusBadge({ status }: { status: Mailbox["status"] }) {
 }
 
 export default function MailboxSettings() {
-  const { mailboxes } = useAppStore();
+  const { mailboxes, createMailbox, deleteMailbox, testMailboxConnection } = useAppStore();
   const [showAddForm, setShowAddForm] = useState(false);
   const [testing, setTesting] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<{ id: string; imapOk: boolean; smtpOk: boolean; error?: string } | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [creatingError, setCreatingError] = useState("");
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [deletingError, setDeletingError] = useState("");
 
-  const handleTest = (id: string) => {
+  // Form state
+  const [form, setForm] = useState({
+    displayName: "",
+    email: "",
+    authType: "PASSWORD",
+    password: "",
+    imapHost: "",
+    imapPort: "993",
+    smtpHost: "",
+    smtpPort: "465",
+  });
+
+  const handleTest = async (id: string) => {
     setTesting(id);
-    setTimeout(() => setTesting(null), 2000);
+    setTestResult(null);
+    try {
+      const result = await testMailboxConnection(id);
+      setTestResult({ id, ...result });
+    } catch (err: any) {
+      setTestResult({ id, imapOk: false, smtpOk: false, error: err.message });
+    }
+    setTesting(null);
+  };
+
+  const handleCreate = async () => {
+    if (!form.displayName || !form.email || !form.imapHost || !form.smtpHost) return;
+    setCreating(true);
+    setCreatingError("");
+    try {
+      await createMailbox({
+        displayName: form.displayName,
+        email: form.email,
+        authType: form.authType,
+        password: form.password,
+        imapHost: form.imapHost,
+        imapPort: parseInt(form.imapPort) || 993,
+        smtpHost: form.smtpHost,
+        smtpPort: parseInt(form.smtpPort) || 465,
+      });
+      setForm({ displayName: "", email: "", authType: "PASSWORD", password: "", imapHost: "", imapPort: "993", smtpHost: "", smtpPort: "465" });
+      setShowAddForm(false);
+    } catch (err: any) {
+      setCreatingError(err.message || "Failed to create mailbox");
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    const confirmed = window.confirm('Are you sure you want to delete this mailbox? All messages will be lost.');
+    if (!confirmed) return;
+    setDeleting(id);
+    setDeletingError("");
+    try {
+      await deleteMailbox(id);
+    } catch (err: any) {
+      setDeletingError(err.message || "Failed to delete mailbox");
+    } finally {
+      setDeleting(null);
+    }
+  };
+
+  const handleReauth = (mb: Mailbox) => {
+    setShowAddForm(true);
+    setForm({
+      displayName: mb.displayName,
+      email: mb.email,
+      authType: "PASSWORD",
+      password: "",
+      imapHost: mb.imapHost,
+      imapPort: "993",
+      smtpHost: mb.smtpHost,
+      smtpPort: "465",
+    });
   };
 
   return (
@@ -82,6 +157,8 @@ export default function MailboxSettings() {
                 <div>
                   <label className="text-xs text-muted block mb-1">Display Name</label>
                   <input
+                    value={form.displayName}
+                    onChange={(e) => setForm({ ...form, displayName: e.target.value })}
                     className="w-full bg-white/[0.04] border border-border/50 rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-blue-500/50 transition-colors"
                     placeholder="e.g. Sales — Priya"
                   />
@@ -89,22 +166,30 @@ export default function MailboxSettings() {
                 <div>
                   <label className="text-xs text-muted block mb-1">Email Address</label>
                   <input
+                    value={form.email}
+                    onChange={(e) => setForm({ ...form, email: e.target.value })}
                     className="w-full bg-white/[0.04] border border-border/50 rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-blue-500/50 transition-colors"
                     placeholder="priya@company.com"
                   />
                 </div>
                 <div>
                   <label className="text-xs text-muted block mb-1">Auth Type</label>
-                  <select className="w-full bg-white/[0.04] border border-border/50 rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-blue-500/50 transition-colors appearance-none">
-                    <option value="password" className="bg-surface">Password</option>
-                    <option value="app_password" className="bg-surface">App Password</option>
-                    <option value="oauth2" className="bg-surface">OAuth2</option>
+                  <select
+                    value={form.authType}
+                    onChange={(e) => setForm({ ...form, authType: e.target.value })}
+                    className="w-full bg-white/[0.04] border border-border/50 rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-blue-500/50 transition-colors appearance-none"
+                  >
+                    <option value="PASSWORD" className="bg-surface">Password</option>
+                    <option value="APP_PASSWORD" className="bg-surface">App Password</option>
+                    <option value="OAUTH2" className="bg-surface">OAuth2</option>
                   </select>
                 </div>
                 <div>
                   <label className="text-xs text-muted block mb-1">Password</label>
                   <input
                     type="password"
+                    value={form.password}
+                    onChange={(e) => setForm({ ...form, password: e.target.value })}
                     className="w-full bg-white/[0.04] border border-border/50 rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-blue-500/50 transition-colors"
                     placeholder="••••••••"
                   />
@@ -112,6 +197,8 @@ export default function MailboxSettings() {
                 <div>
                   <label className="text-xs text-muted block mb-1">IMAP Host</label>
                   <input
+                    value={form.imapHost}
+                    onChange={(e) => setForm({ ...form, imapHost: e.target.value })}
                     className="w-full bg-white/[0.04] border border-border/50 rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-blue-500/50 transition-colors"
                     placeholder="imap.gmail.com"
                   />
@@ -119,6 +206,8 @@ export default function MailboxSettings() {
                 <div>
                   <label className="text-xs text-muted block mb-1">IMAP Port</label>
                   <input
+                    value={form.imapPort}
+                    onChange={(e) => setForm({ ...form, imapPort: e.target.value })}
                     className="w-full bg-white/[0.04] border border-border/50 rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-blue-500/50 transition-colors"
                     placeholder="993"
                   />
@@ -126,6 +215,8 @@ export default function MailboxSettings() {
                 <div>
                   <label className="text-xs text-muted block mb-1">SMTP Host</label>
                   <input
+                    value={form.smtpHost}
+                    onChange={(e) => setForm({ ...form, smtpHost: e.target.value })}
                     className="w-full bg-white/[0.04] border border-border/50 rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-blue-500/50 transition-colors"
                     placeholder="smtp.gmail.com"
                   />
@@ -133,15 +224,21 @@ export default function MailboxSettings() {
                 <div>
                   <label className="text-xs text-muted block mb-1">SMTP Port</label>
                   <input
+                    value={form.smtpPort}
+                    onChange={(e) => setForm({ ...form, smtpPort: e.target.value })}
                     className="w-full bg-white/[0.04] border border-border/50 rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-blue-500/50 transition-colors"
                     placeholder="465"
                   />
                 </div>
               </div>
               <div className="flex items-center gap-3 mt-4">
-                <button className="flex items-center gap-2 px-4 py-2 brand-gradient rounded-xl text-white text-sm font-semibold">
+                <button
+                  onClick={handleCreate}
+                  disabled={creating}
+                  className="flex items-center gap-2 px-4 py-2 brand-gradient rounded-xl text-white text-sm font-semibold disabled:opacity-60"
+                >
                   <Check size={14} />
-                  Add Mailbox
+                  {creating ? "Adding..." : "Add Mailbox"}
                 </button>
                 <button
                   onClick={() => setShowAddForm(false)}
@@ -150,13 +247,30 @@ export default function MailboxSettings() {
                   Cancel
                 </button>
               </div>
+              {creatingError && (
+                <p className="text-xs text-red-400 mt-3 flex items-center gap-1">
+                  <AlertCircle size={12} />
+                  {creatingError}
+                </p>
+              )}
             </div>
           </motion.div>
         )}
       </AnimatePresence>
 
       {/* Mailbox List */}
+      {deletingError && (
+        <p className="text-xs text-red-400 mb-3 flex items-center gap-1">
+          <AlertCircle size={12} />
+          {deletingError}
+        </p>
+      )}
       <div className="space-y-3">
+        {mailboxes.length === 0 && (
+          <div className="text-center py-12">
+            <p className="text-sm text-muted">No mailboxes connected yet. Add one to get started.</p>
+          </div>
+        )}
         {mailboxes.map((mb) => (
           <motion.div
             key={mb.id}
@@ -199,14 +313,48 @@ export default function MailboxSettings() {
                     <WifiOff size={14} className="text-orange-400" />
                   )}
                 </button>
-                <button className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass">
-                  <Pencil size={14} />
-                </button>
-                <button className="p-2 rounded-lg text-muted hover:text-red-400 hover:bg-red-500/10 transition-glass">
+                {mb.status === "needs-reauth" && (
+                  <button
+                    onClick={() => handleReauth(mb)}
+                    className="p-2 rounded-lg text-orange-400 hover:text-orange-300 hover:bg-orange-500/10 transition-glass"
+                    title="Re-authenticate"
+                  >
+                    <RefreshCw size={14} />
+                  </button>
+                )}
+                <button
+                  onClick={() => handleDelete(mb.id)}
+                  disabled={deleting === mb.id}
+                  className="p-2 rounded-lg text-muted hover:text-red-400 hover:bg-red-500/10 transition-glass disabled:opacity-60"
+                  title="Delete mailbox"
+                >
                   <Trash2 size={14} />
                 </button>
               </div>
             </div>
+            {/* Test result */}
+            {testResult && testResult.id === mb.id && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                className="mt-3 pt-3 border-t border-border/30"
+              >
+                <div className="flex items-center gap-3 text-xs">
+                  <span className={testResult.imapOk ? "text-emerald-400" : "text-red-400"}>
+                    IMAP: {testResult.imapOk ? "✓ Connected" : "✗ Failed"}
+                  </span>
+                  <span className={testResult.smtpOk ? "text-emerald-400" : "text-red-400"}>
+                    SMTP: {testResult.smtpOk ? "✓ Connected" : "✗ Failed"}
+                  </span>
+                  {testResult.error && (
+                    <span className="flex items-center gap-1 text-red-400">
+                      <AlertCircle size={12} />
+                      {testResult.error}
+                    </span>
+                  )}
+                </div>
+              </motion.div>
+            )}
           </motion.div>
         ))}
       </div>

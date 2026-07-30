@@ -15,12 +15,15 @@ export interface Message {
   id: string;
   mailboxId: string;
   threadId: string;
+  msgid?: string;
   from: { name: string; email: string };
   to: { name: string; email: string }[];
   cc?: { name: string; email: string }[];
   subject: string;
   snippet: string;
   body: string;
+  folder: string;
+  isDraft: boolean;
   labels: string[];
   isRead: boolean;
   isStarred: boolean;
@@ -34,11 +37,14 @@ export interface Thread {
   subject: string;
   messages: Message[];
   mailboxId: string;
+  folder: string;
+  isDraft: boolean;
   labels: string[];
   isRead: boolean;
   isStarred: boolean;
   lastMessageAt: string;
   participants: { name: string; email: string }[];
+  snippet: string;
 }
 
 export interface ApiKey {

@@ -3,8 +3,10 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
+import { ImapWorkerService } from '../imap-worker/imap-worker.service';
 import { ImapFlow } from 'imapflow';
 import * as nodemailer from 'nodemailer';
 import * as crypto from 'crypto';
@@ -37,7 +39,12 @@ export interface BulkImportResult {
 
 @Injectable()
 export class MailboxesService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(MailboxesService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly imapWorker: ImapWorkerService,
+  ) {}
 
   /**
    * Create a new mailbox for an organization.
@@ -80,6 +87,13 @@ export class MailboxesService {
         status: 'SYNCING',
       },
     });
+
+    // Trigger IMAP sync for the new mailbox
+    if (credentialRef) {
+      this.imapWorker.enqueueSync(mailbox.id).catch((err) => {
+        this.logger.warn(`Failed to enqueue sync for ${mailbox.email}: ${err.message}`);
+      });
+    }
 
     return mailbox;
   }
@@ -132,8 +146,11 @@ export class MailboxesService {
   async update(orgId: string, id: string, data: Partial<CreateMailboxData>) {
     await this.findOne(orgId, id);
 
+    // Strip fields that must not be changed via update
+    const { orgId: _orgId, email: _email, id: _id, ...safeData } = data as any;
+
     // If a new password is provided, re-encrypt credentials
-    const updateData: any = { ...data };
+    const updateData: any = { ...safeData };
     if (data.password) {
       updateData.credentialRef = this.encryptCredential(data.password);
       delete updateData.password;
@@ -278,7 +295,7 @@ export class MailboxesService {
 
   private encryptCredential(plaintext: string): string {
     const algorithm = 'aes-256-gcm';
-    const key = Buffer.from(process.env.CREDENTIAL_ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef', 'hex');
+    const key = Buffer.from(process.env.CREDENTIAL_ENCRYPTION_KEY ?? process.env.ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex');
     const iv = crypto.randomBytes(16);
     const cipher = crypto.createCipheriv(algorithm, key, iv);
     let encrypted = cipher.update(plaintext, 'utf8', 'hex');
@@ -290,7 +307,7 @@ export class MailboxesService {
 
   private decryptCredential(encryptedRef: string): string {
     const algorithm = 'aes-256-gcm';
-    const key = Buffer.from(process.env.CREDENTIAL_ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef', 'hex');
+    const key = Buffer.from(process.env.CREDENTIAL_ENCRYPTION_KEY ?? process.env.ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex');
     const [ivHex, authTagHex, ciphertext] = encryptedRef.split(':');
     const iv = Buffer.from(ivHex, 'hex');
     const authTag = Buffer.from(authTagHex, 'hex');

@@ -1,11 +1,11 @@
 import {
-  WebSocketGateway,
+  WebSocketGateway as WSGateway,
   WebSocketServer,
   OnGatewayConnection,
   OnGatewayDisconnect,
   OnGatewayInit,
-  Logger,
 } from '@nestjs/websockets';
+import { Logger } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import * as jwt from 'jsonwebtoken';
 
@@ -21,7 +21,7 @@ const JWT_SECRET = process.env.JWT_SECRET ?? 'dev-secret-change-me';
  * - message.sent      — a queued message was sent successfully
  * - mailbox.status    — mailbox connection status changed
  */
-@WebSocketGateway({
+@WSGateway({
   namespace: '/v1/stream',
   cors: {
     origin: process.env.CORS_ORIGIN ?? '*',
@@ -30,13 +30,13 @@ const JWT_SECRET = process.env.JWT_SECRET ?? 'dev-secret-change-me';
   },
   transports: ['websocket', 'polling'],
 })
-export class WebSocketGateway
+export class StreamGateway
   implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
 {
   @WebSocketServer()
   server: Server;
 
-  private readonly logger = new Logger(WebSocketGateway.name);
+  private readonly logger = new Logger(StreamGateway.name);
 
   /**
    * Track authenticated users by socket ID for targeted broadcasting.

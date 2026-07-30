@@ -1,6 +1,8 @@
 "use client";
 
+import { useState, useRef, useCallback, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
+import DOMPurify from "dompurify";
 import {
   Archive,
   Trash2,
@@ -16,17 +18,179 @@ import {
   Mail,
   FileText,
   Image,
+  Star,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { format } from "date-fns";
 import { useAppStore } from "@/lib/store";
 
 export default function ThreadView() {
-  const { threads, activeThreadId, mailboxes, setComposeOpen } = useAppStore();
+  const {
+    threads,
+    activeThreadId,
+    mailboxes,
+    setComposeOpen,
+    setComposeDraft,
+    sendEmail,
+    loadFullMessage,
+    moveMessage,
+    markMessage,
+    toggleStar,
+  } = useAppStore();
+
+  const [replyText, setReplyText] = useState("");
+  const [replyMode, setReplyMode] = useState<"reply" | "replyAll" | "forward">("reply");
+  const [replyFrom, setReplyFrom] = useState<string>("");
+  const [replyAttachments, setReplyAttachments] = useState<File[]>([]);
+  const [sending, setSending] = useState(false);
+  const [toast, setToast] = useState<{ message: string; type: "success" | "error" } | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const thread = threads.find((t) => t.id === activeThreadId);
   const mailbox = thread
     ? mailboxes.find((m) => m.id === thread.mailboxId)
     : null;
+
+  // Default "From" to the thread's mailbox
+  useEffect(() => {
+    if (thread) {
+      setReplyFrom(thread.mailboxId);
+    }
+  }, [thread?.mailboxId]);
+
+  // Load full message bodies when a thread is selected
+  useEffect(() => {
+    if (!thread) return;
+    for (const msg of thread.messages) {
+      // If body is just the snippet (not yet loaded), fetch the full body
+      if (!msg.body || msg.body === msg.snippet || msg.body.length < msg.snippet.length + 10) {
+        loadFullMessage(msg.id);
+      }
+    }
+  }, [activeThreadId, thread?.id]);
+
+  const showToast = useCallback((message: string, type: "success" | "error") => {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 3000);
+  }, []);
+
+  const handleReplyMode = useCallback((mode: "reply" | "replyAll" | "forward") => {
+    if (mode === "forward" && thread) {
+      // Open compose modal pre-filled with forwarded message
+      const lastMsg = thread.messages[thread.messages.length - 1];
+      const fwdHeader = `\n\n---------- Forwarded message ----------\nFrom: ${lastMsg.from.name} <${lastMsg.from.email}>\nDate: ${new Date(lastMsg.receivedAt).toLocaleString()}\nSubject: ${lastMsg.subject}\n`;
+      // Strip HTML tags for the forwarded body (compose modal uses plain text)
+      const plainBody = lastMsg.body
+        ? lastMsg.body.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '')
+        : lastMsg.snippet;
+      setComposeDraft({
+        subject: `Fwd: ${lastMsg.subject}`,
+        body: fwdHeader + plainBody,
+      });
+      setComposeOpen(true);
+      return;
+    }
+    setReplyMode(mode);
+    setTimeout(() => textareaRef.current?.focus(), 0);
+  }, [thread, setComposeDraft, setComposeOpen]);
+
+  const handleSend = useCallback(async () => {
+    if (!thread || !replyText.trim()) return;
+
+    const lastMsg = thread.messages[thread.messages.length - 1];
+    setSending(true);
+
+    try {
+      const fromMailbox = mailboxes.find((m) => m.id === (replyFrom || thread.mailboxId));
+      const toEmails = replyMode === "replyAll"
+        ? lastMsg.to.map((t) => t.email).filter((e) => e !== fromMailbox?.email)
+        : [lastMsg.from.email];
+      const ccEmails = replyMode === "replyAll" && lastMsg.cc
+        ? lastMsg.cc.map((c) => c.email).filter((e) => e !== fromMailbox?.email)
+        : undefined;
+
+      // Convert File objects to base64 attachment payloads
+      const attachmentPayloads = replyAttachments.length > 0
+        ? await Promise.all(
+            replyAttachments.map(
+              (file) =>
+                new Promise<{ filename: string; content: string; contentType: string }>(
+                  (resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      const dataUrl = reader.result as string;
+                      const base64 = dataUrl.split(",")[1];
+                      resolve({
+                        filename: file.name,
+                        content: base64,
+                        contentType: file.type || "application/octet-stream",
+                      });
+                    };
+                    reader.onerror = reject;
+                    reader.readAsDataURL(file);
+                  },
+                ),
+            ),
+          )
+        : undefined;
+
+      await sendEmail({
+        mailboxId: replyFrom || thread.mailboxId,
+        to: toEmails,
+        cc: ccEmails,
+        subject: lastMsg.subject.startsWith("Re: ") ? lastMsg.subject : `Re: ${lastMsg.subject}`,
+        body: replyText,
+        inReplyTo: lastMsg.msgid || undefined,
+        threadId: thread.id,
+        references: lastMsg.msgid || undefined,
+        attachments: attachmentPayloads,
+      });
+
+      setReplyText("");
+      setReplyAttachments([]);
+      showToast("Message sent", "success");
+    } catch {
+      showToast("Failed to send message", "error");
+    } finally {
+      setSending(false);
+    }
+  }, [thread, replyText, replyMode, mailbox, sendEmail, showToast]);
+
+  const handleArchive = useCallback(async () => {
+    if (!thread) return;
+    try {
+      await moveMessage(thread.messages[0].id, "Archive");
+      showToast("Thread archived", "success");
+    } catch {
+      showToast("Failed to archive", "error");
+    }
+  }, [thread, moveMessage, showToast]);
+
+  const handleTrash = useCallback(async () => {
+    if (!thread) return;
+    try {
+      await moveMessage(thread.messages[0].id, "Trash");
+      showToast("Thread moved to trash", "success");
+    } catch {
+      showToast("Failed to move to trash", "error");
+    }
+  }, [thread, moveMessage, showToast]);
+
+  const handleToggleRead = useCallback(async () => {
+    if (!thread) return;
+    try {
+      await markMessage(thread.messages[0].id, !thread.isRead);
+      showToast(thread.isRead ? "Marked as unread" : "Marked as read", "success");
+    } catch {
+      showToast("Failed to toggle read status", "error");
+    }
+  }, [thread, markMessage, showToast]);
+
+  const handleToggleStar = useCallback(() => {
+    if (!thread) return;
+    toggleStar(thread.id);
+  }, [thread, toggleStar]);
 
   if (!thread) {
     return (
@@ -49,7 +213,25 @@ export default function ThreadView() {
   const lastMsg = thread.messages[thread.messages.length - 1];
 
   return (
-    <div className="flex-1 flex flex-col overflow-hidden">
+    <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+      {/* Toast */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            initial={{ opacity: 0, y: -20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -20 }}
+            className={`absolute top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl text-sm font-medium shadow-lg ${
+              toast.type === "success"
+                ? "bg-green-500/20 text-green-400 border border-green-500/30"
+                : "bg-red-500/20 text-red-400 border border-red-500/30"
+            }`}
+          >
+            {toast.message}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Thread Header */}
       <div className="px-6 py-4 border-b border-border/30">
         <div className="flex items-start justify-between gap-4">
@@ -67,11 +249,33 @@ export default function ThreadView() {
             </div>
           </div>
           <div className="flex items-center gap-1">
-            <button className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass">
+            <button
+              onClick={handleArchive}
+              className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass"
+              title="Archive"
+            >
               <Archive size={16} />
             </button>
-            <button className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass">
+            <button
+              onClick={handleTrash}
+              className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass"
+              title="Trash"
+            >
               <Trash2 size={16} />
+            </button>
+            <button
+              onClick={handleToggleStar}
+              className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass"
+              title={thread.isStarred ? "Unstar" : "Star"}
+            >
+              <Star size={16} className={thread.isStarred ? "fill-yellow-400 text-yellow-400" : ""} />
+            </button>
+            <button
+              onClick={handleToggleRead}
+              className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass"
+              title={thread.isRead ? "Mark as unread" : "Mark as read"}
+            >
+              {thread.isRead ? <EyeOff size={16} /> : <Eye size={16} />}
             </button>
             <button className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass">
               <FolderInput size={16} />
@@ -87,7 +291,7 @@ export default function ThreadView() {
       </div>
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto px-6 py-4">
+      <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4">
         <AnimatePresence>
           {thread.messages.map((msg, idx) => (
             <motion.div
@@ -130,10 +334,10 @@ export default function ThreadView() {
                   </span>
                 </div>
 
-                {/* Message Body */}
+                {/* Message Body — sanitized */}
                 <div
                   className="text-sm text-white/80 leading-relaxed prose prose-invert prose-sm max-w-none"
-                  dangerouslySetInnerHTML={{ __html: msg.body }}
+                  dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(msg.body) }}
                 />
 
                 {/* Attachments */}
@@ -169,32 +373,119 @@ export default function ThreadView() {
       <div className="px-6 py-4 border-t border-border/30">
         <div className="glass-subtle glass-edge rounded-2xl p-4">
           <div className="flex items-center gap-2 mb-3">
-            <button className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-muted hover:text-white hover:bg-white/[0.06] transition-glass">
+            <button
+              onClick={() => handleReplyMode("reply")}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs transition-glass ${
+                replyMode === "reply"
+                  ? "text-white bg-white/[0.06]"
+                  : "text-muted hover:text-white hover:bg-white/[0.06]"
+              }`}
+            >
               <Reply size={13} /> Reply
             </button>
-            <button className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-muted hover:text-white hover:bg-white/[0.06] transition-glass">
+            <button
+              onClick={() => handleReplyMode("replyAll")}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs transition-glass ${
+                replyMode === "replyAll"
+                  ? "text-white bg-white/[0.06]"
+                  : "text-muted hover:text-white hover:bg-white/[0.06]"
+              }`}
+            >
               <ReplyAll size={13} /> Reply All
             </button>
-            <button className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-muted hover:text-white hover:bg-white/[0.06] transition-glass">
+            <button
+              onClick={() => handleReplyMode("forward")}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs transition-glass ${
+                replyMode === "forward"
+                  ? "text-white bg-white/[0.06]"
+                  : "text-muted hover:text-white hover:bg-white/[0.06]"
+              }`}
+            >
               <Forward size={13} /> Forward
             </button>
+            {/* From selector */}
+            {mailboxes.length > 1 && (
+              <div className="flex items-center gap-1.5 ml-auto">
+                <span className="text-xs text-muted">From</span>
+                <div className="relative">
+                  <select
+                    value={replyFrom}
+                    onChange={(e) => setReplyFrom(e.target.value)}
+                    className="bg-transparent text-xs text-white outline-none appearance-none cursor-pointer pr-4"
+                  >
+                    {mailboxes.map((mb) => (
+                      <option key={mb.id} value={mb.id} className="bg-surface text-white">
+                        {mb.email}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown size={10} className="absolute right-0 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
+                </div>
+              </div>
+            )}
           </div>
           <textarea
-            placeholder="Reply to this thread..."
+            ref={textareaRef}
+            value={replyText}
+            onChange={(e) => setReplyText(e.target.value)}
+            placeholder={
+              replyMode === "forward"
+                ? "Forward this message..."
+                : "Reply to this thread..."
+            }
             className="w-full bg-transparent text-sm text-white placeholder-muted/50 resize-none outline-none min-h-[60px]"
             rows={3}
           />
           <div className="flex items-center justify-between mt-2">
             <div className="flex items-center gap-1">
-              <button className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass">
+              <label
+                className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass cursor-pointer relative overflow-hidden"
+                title="Attach files"
+              >
                 <Paperclip size={14} />
-              </button>
+                <input
+                  type="file"
+                  multiple
+                  onChange={(e) => {
+                    const files = e.target.files;
+                    if (files) {
+                      setReplyAttachments((prev) => [...prev, ...Array.from(files)]);
+                    }
+                    e.target.value = "";
+                  }}
+                  className="absolute inset-0 opacity-0 cursor-pointer"
+                />
+              </label>
             </div>
-            <button className="flex items-center gap-2 px-4 py-2 brand-gradient rounded-xl text-white text-sm font-semibold shadow-lg shadow-blue-500/20">
+            <button
+              onClick={handleSend}
+              disabled={sending || !replyText.trim()}
+              className="flex items-center gap-2 px-4 py-2 brand-gradient rounded-xl text-white text-sm font-semibold shadow-lg shadow-blue-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
               <Send size={14} />
-              Send
+              {sending ? "Sending..." : "Send"}
             </button>
           </div>
+          {/* Reply attachments list */}
+          {replyAttachments.length > 0 && (
+            <div className="flex flex-wrap gap-2 mt-2">
+              {replyAttachments.map((file, i) => (
+                <span
+                  key={`${file.name}-${i}`}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.06] text-xs text-white/80"
+                >
+                  <Paperclip size={10} />
+                  {file.name}
+                  <button
+                    onClick={() => setReplyAttachments((prev) => prev.filter((_, j) => j !== i))}
+                    className="ml-1 text-muted hover:text-red-400 transition-colors"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>

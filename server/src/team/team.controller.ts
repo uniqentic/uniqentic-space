@@ -13,7 +13,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { OrgId } from '../common/decorators/org-id.decorator';
 import { TeamService } from './team.service';
 
-@Controller('v1/team')
+@Controller('team')
 @UseGuards(JwtAuthGuard, OrgMemberGuard)
 export class TeamController {
   constructor(private readonly teamService: TeamService) {}

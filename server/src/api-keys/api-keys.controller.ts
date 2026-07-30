@@ -13,7 +13,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { OrgId } from '../common/decorators/org-id.decorator';
 import { ApiKeysService } from './api-keys.service';
 
-@Controller('v1/api-keys')
+@Controller('api-keys')
 @UseGuards(JwtAuthGuard, OrgMemberGuard)
 export class ApiKeysController {
   constructor(private readonly apiKeysService: ApiKeysService) {}

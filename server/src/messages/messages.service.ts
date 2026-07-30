@@ -2,10 +2,14 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
+  Logger,
+  OnModuleDestroy,
 } from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { Prisma } from '@prisma/client';
-import { Queue } from 'bullmq';
+import { Queue, Worker } from 'bullmq';
+import * as nodemailer from 'nodemailer';
 import * as crypto from 'crypto';
 
 export interface SendMessageData {
@@ -15,6 +19,9 @@ export interface SendMessageData {
   bcc?: string[];
   subject: string;
   body: string;
+  inReplyTo?: string;  // Original message's Message-ID header for threading
+  threadId?: string;   // Thread ID to link the sent copy to its thread
+  references?: string; // References header for threading (space-separated message-ids)
   attachments?: Array<{
     filename: string;
     content: string; // base64
@@ -23,16 +30,90 @@ export interface SendMessageData {
 }
 
 @Injectable()
-export class MessagesService {
+export class MessagesService implements OnModuleDestroy {
+  private readonly logger = new Logger(MessagesService.name);
   private emailQueue: Queue;
+  private emailWorker: Worker;
 
   constructor(private readonly prisma: PrismaService) {
-    this.emailQueue = new Queue('email-send', {
-      connection: {
-        host: process.env.REDIS_HOST ?? 'localhost',
-        port: parseInt(process.env.REDIS_PORT ?? '6379', 10),
+    const redisConnection = {
+      host: process.env.REDIS_HOST ?? 'localhost',
+      port: parseInt(process.env.REDIS_PORT ?? '6379', 10),
+      password: process.env.REDIS_PASSWORD,
+    };
+
+    this.emailQueue = new Queue('email-send', { connection: redisConnection });
+
+    this.emailWorker = new Worker(
+      'email-send',
+      async (job) => {
+        const { mailboxId, from, to, cc, bcc, subject, body, attachments, inReplyTo, references } = job.data;        this.logger.log(`Processing send job for mailbox ${mailboxId}`);
+
+        const mailbox = await this.prisma.mailbox.findUnique({ where: { id: mailboxId } });
+        if (!mailbox) {
+          throw new Error(`Mailbox ${mailboxId} not found`);
+        }
+
+        const password = mailbox.credentialRef
+          ? this.decryptCredential(mailbox.credentialRef)
+          : '';
+
+        const transporter = nodemailer.createTransport({
+          host: mailbox.smtpHost,
+          port: mailbox.smtpPort,
+          secure: mailbox.smtpSecurity === 'SSL' || mailbox.smtpSecurity === 'TLS',
+          auth: { user: mailbox.email, pass: password },
+        });
+
+        // Convert plain text line breaks to <br> for HTML email
+        const htmlBody = body
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/\r\n/g, '<br>')
+          .replace(/\n/g, '<br>');
+
+        const mailOptions: nodemailer.SendMailOptions = {
+          from,
+          to: to.join(','),
+          cc: cc?.length ? cc.join(',') : undefined,
+          bcc: bcc?.length ? bcc.join(',') : undefined,
+          subject,
+          html: htmlBody,
+          text: body,
+          inReplyTo: inReplyTo || undefined,
+          references: references || undefined,
+          attachments: attachments?.map((att: any) => ({
+            filename: att.filename,
+            content: Buffer.from(att.content, 'base64'),
+            contentType: att.contentType,
+          })),
+        };
+
+        const result = await transporter.sendMail(mailOptions);
+        this.logger.log(`Email sent via ${mailbox.smtpHost}: ${result.messageId}`);
+        transporter.close();
+
+        return { messageId: result.messageId };
       },
+      {
+        connection: redisConnection,
+        concurrency: 5,
+      },
+    );
+
+    this.emailWorker.on('failed', (job, err) => {
+      this.logger.error(`Send job ${job?.id} failed: ${err.message}`);
     });
+
+    this.emailWorker.on('completed', (job) => {
+      this.logger.log(`Send job ${job?.id} completed`);
+    });
+  }
+
+  async onModuleDestroy() {
+    await this.emailWorker.close();
+    await this.emailQueue.close();
   }
 
   /**
@@ -40,11 +121,20 @@ export class MessagesService {
    * Uses cursor-based pagination for efficient scrolling.
    */
   async findAll(
+    orgId: string,
     mailboxId: string,
     folder: string = 'INBOX',
     cursor?: string,
     limit: number = 50,
   ) {
+    // Verify the mailbox belongs to this org
+    const mailbox = await this.prisma.mailbox.findFirst({
+      where: { id: mailboxId, orgId },
+    });
+    if (!mailbox) {
+      throw new ForbiddenException('Mailbox does not belong to this organization');
+    }
+
     const where: Prisma.MessageWhereInput = {
       mailboxId,
       folder,
@@ -82,6 +172,7 @@ export class MessagesService {
         labels: true,
         receivedAt: true,
         uid: true,
+        msgid: true,
       },
     });
 
@@ -99,10 +190,18 @@ export class MessagesService {
   /**
    * Get a single message with its full body content.
    */
-  async findOne(id: string) {
+  async findOne(orgId: string, id: string) {
     const message = await this.prisma.message.findUnique({ where: { id } });
     if (!message) {
       throw new NotFoundException(`Message "${id}" not found`);
+    }
+
+    // Verify the message's mailbox belongs to this org
+    const mailbox = await this.prisma.mailbox.findFirst({
+      where: { id: message.mailboxId, orgId },
+    });
+    if (!mailbox) {
+      throw new ForbiddenException('Message does not belong to this organization');
     }
 
     // Decrypt body if stored as encrypted reference
@@ -181,14 +280,17 @@ export class MessagesService {
    * Queue an email for sending via BullMQ.
    * Returns the job ID for tracking.
    */
-  async send(data: SendMessageData) {
-    // Verify the mailbox exists
-    const mailbox = await this.prisma.mailbox.findUnique({
-      where: { id: data.mailboxId },
+  async send(orgId: string, data: SendMessageData) {
+    // Verify the mailbox exists and belongs to this org
+    const mailbox = await this.prisma.mailbox.findFirst({
+      where: { id: data.mailboxId, orgId },
     });
     if (!mailbox) {
-      throw new NotFoundException(`Mailbox "${data.mailboxId}" not found`);
+      throw new ForbiddenException('Mailbox does not belong to this organization');
     }
+
+    // Generate a unique Message-ID for this outgoing email
+    const msgid = `${crypto.randomUUID()}@uniqentic.com`;
 
     const job = await this.emailQueue.add(
       'send',
@@ -200,6 +302,8 @@ export class MessagesService {
         bcc: data.bcc ?? [],
         subject: data.subject,
         body: data.body,
+        inReplyTo: data.inReplyTo,
+        references: data.references,
         attachments: data.attachments ?? [],
       },
       {
@@ -208,21 +312,31 @@ export class MessagesService {
       },
     );
 
-    // Store a copy in the Sent folder
+    // Convert plain text line breaks to <br> for HTML rendering
+    const displayBody = data.body
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/\r\n/g, '<br>')
+      .replace(/\n/g, '<br>');
+
+    // Store a copy in the Sent folder with the generated msgid
     await this.prisma.message.create({
       data: {
         mailboxId: data.mailboxId,
         folder: 'Sent',
+        threadId: data.threadId || undefined,
         fromEmail: mailbox.email,
         fromName: mailbox.displayName,
         toRecipients: JSON.stringify(data.to),
         ccRecipients: data.cc ? JSON.stringify(data.cc) : null,
         subject: data.subject,
-        snippet: data.body.substring(0, 200),
-        bodyRef: this.storeBody(data.body),
+        snippet: data.body.replace(/\s+/g, ' ').trim().substring(0, 300),
+        bodyRef: this.storeBody(displayBody),
         isDraft: false,
         isRead: true,
         hasAttachments: (data.attachments?.length ?? 0) > 0,
+        msgid,
       },
     });
 
@@ -232,10 +346,18 @@ export class MessagesService {
   /**
    * Move a message to a different folder.
    */
-  async move(id: string, targetFolder: string) {
+  async move(orgId: string, id: string, targetFolder: string) {
     const message = await this.prisma.message.findUnique({ where: { id } });
     if (!message) {
       throw new NotFoundException(`Message "${id}" not found`);
+    }
+
+    // Verify the message's mailbox belongs to this org
+    const mailbox = await this.prisma.mailbox.findFirst({
+      where: { id: message.mailboxId, orgId },
+    });
+    if (!mailbox) {
+      throw new ForbiddenException('Message does not belong to this organization');
     }
 
     return this.prisma.message.update({
@@ -247,10 +369,18 @@ export class MessagesService {
   /**
    * Toggle read/unread status of a message.
    */
-  async mark(id: string, isRead: boolean) {
+  async mark(orgId: string, id: string, isRead: boolean) {
     const message = await this.prisma.message.findUnique({ where: { id } });
     if (!message) {
       throw new NotFoundException(`Message "${id}" not found`);
+    }
+
+    // Verify the message's mailbox belongs to this org
+    const mailbox = await this.prisma.mailbox.findFirst({
+      where: { id: message.mailboxId, orgId },
+    });
+    if (!mailbox) {
+      throw new ForbiddenException('Message does not belong to this organization');
     }
 
     return this.prisma.message.update({
@@ -260,12 +390,43 @@ export class MessagesService {
   }
 
   /**
-   * Delete a message.
+   * Toggle star/unstar status of a message.
    */
-  async remove(id: string) {
+  async toggleStar(orgId: string, id: string) {
     const message = await this.prisma.message.findUnique({ where: { id } });
     if (!message) {
       throw new NotFoundException(`Message "${id}" not found`);
+    }
+
+    // Verify the message's mailbox belongs to this org
+    const mailbox = await this.prisma.mailbox.findFirst({
+      where: { id: message.mailboxId, orgId },
+    });
+    if (!mailbox) {
+      throw new ForbiddenException('Message does not belong to this organization');
+    }
+
+    return this.prisma.message.update({
+      where: { id },
+      data: { isStarred: !message.isStarred },
+    });
+  }
+
+  /**
+   * Delete a message.
+   */
+  async remove(orgId: string, id: string) {
+    const message = await this.prisma.message.findUnique({ where: { id } });
+    if (!message) {
+      throw new NotFoundException(`Message "${id}" not found`);
+    }
+
+    // Verify the message's mailbox belongs to this org
+    const mailbox = await this.prisma.mailbox.findFirst({
+      where: { id: message.mailboxId, orgId },
+    });
+    if (!mailbox) {
+      throw new ForbiddenException('Message does not belong to this organization');
     }
 
     await this.prisma.message.delete({ where: { id } });
@@ -298,7 +459,7 @@ export class MessagesService {
   private storeBody(body: string): string {
     const algorithm = 'aes-256-gcm';
     const key = Buffer.from(
-      process.env.CREDENTIAL_ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef',
+      process.env.CREDENTIAL_ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       'hex',
     );
     const iv = crypto.randomBytes(16);
@@ -318,10 +479,29 @@ export class MessagesService {
     }
     const algorithm = 'aes-256-gcm';
     const key = Buffer.from(
-      process.env.CREDENTIAL_ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef',
+      process.env.CREDENTIAL_ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       'hex',
     );
     const [, ivHex, authTagHex, ciphertext] = bodyRef.split(':');
+    const iv = Buffer.from(ivHex, 'hex');
+    const authTag = Buffer.from(authTagHex, 'hex');
+    const decipher = crypto.createDecipheriv(algorithm, key, iv);
+    decipher.setAuthTag(authTag);
+    let decrypted = decipher.update(ciphertext, 'hex', 'utf8');
+    decrypted += decipher.final('utf8');
+    return decrypted;
+  }
+
+  /**
+   * Decrypt a credential reference (same algorithm as MailboxesService).
+   */
+  private decryptCredential(encryptedRef: string): string {
+    const algorithm = 'aes-256-gcm';
+    const key = Buffer.from(
+      process.env.CREDENTIAL_ENCRYPTION_KEY ?? process.env.ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      'hex',
+    );
+    const [ivHex, authTagHex, ciphertext] = encryptedRef.split(':');
     const iv = Buffer.from(ivHex, 'hex');
     const authTag = Buffer.from(authTagHex, 'hex');
     const decipher = crypto.createDecipheriv(algorithm, key, iv);

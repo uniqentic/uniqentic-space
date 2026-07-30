@@ -15,6 +15,9 @@ import {
   ArrowRight,
   LogOut,
   Users,
+  RefreshCw,
+  Archive,
+  Trash2,
 } from "lucide-react";
 import { useAppStore } from "@/lib/store";
 
@@ -28,10 +31,19 @@ interface Command {
 }
 
 export default function CommandPalette() {
-  const { commandPaletteOpen, setCommandPaletteOpen, setActiveNav, setComposeOpen, setSettingsOpen, logout } =
-    useAppStore();
+  const {
+    commandPaletteOpen,
+    setCommandPaletteOpen,
+    setActiveNav,
+    setComposeOpen,
+    setSettingsOpen,
+    logout,
+    refreshMessages,
+  } = useAppStore();
   const [query, setQuery] = useState("");
+  const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   const commands: Command[] = [
     {
@@ -68,7 +80,7 @@ export default function CommandPalette() {
     },
     {
       id: "nav-settings",
-      label: "Go to Settings",
+      label: "Open Settings",
       icon: <Settings size={16} />,
       shortcut: "G T",
       category: "navigation",
@@ -91,7 +103,7 @@ export default function CommandPalette() {
     },
     {
       id: "act-api-key",
-      label: "Generate API Key",
+      label: "Manage API Keys",
       icon: <Key size={16} />,
       category: "action",
       action: () => { setSettingsOpen(true); setCommandPaletteOpen(false); },
@@ -102,6 +114,13 @@ export default function CommandPalette() {
       icon: <Users size={16} />,
       category: "action",
       action: () => { setSettingsOpen(true); setCommandPaletteOpen(false); },
+    },
+    {
+      id: "act-refresh",
+      label: "Refresh Messages",
+      icon: <RefreshCw size={16} />,
+      category: "action",
+      action: () => { refreshMessages(); setCommandPaletteOpen(false); },
     },
     {
       id: "act-logout",
@@ -117,9 +136,15 @@ export default function CommandPalette() {
     c.label.toLowerCase().includes(query.toLowerCase())
   );
 
+  // Reset selection when query changes
+  useEffect(() => {
+    setSelectedIndex(0);
+  }, [query]);
+
   useEffect(() => {
     if (commandPaletteOpen) {
       setQuery("");
+      setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 50);
     }
   }, [commandPaletteOpen]);
@@ -141,6 +166,24 @@ export default function CommandPalette() {
   const handleSelect = (cmd: Command) => {
     cmd.action();
   };
+
+  const handleInputKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setSelectedIndex((prev) => Math.min(prev + 1, filtered.length - 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setSelectedIndex((prev) => Math.max(prev - 1, 0));
+    } else if (e.key === "Enter" && filtered.length > 0) {
+      handleSelect(filtered[selectedIndex]);
+    }
+  };
+
+  // Scroll selected item into view
+  useEffect(() => {
+    const el = listRef.current?.querySelector(`[data-index="${selectedIndex}"]`);
+    el?.scrollIntoView({ block: "nearest" });
+  }, [selectedIndex]);
 
   return (
     <AnimatePresence>
@@ -170,11 +213,7 @@ export default function CommandPalette() {
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Type a command or search…"
                 className="flex-1 bg-transparent text-sm text-white outline-none placeholder-muted/50"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && filtered.length > 0) {
-                    handleSelect(filtered[0]);
-                  }
-                }}
+                onKeyDown={handleInputKeyDown}
               />
               <kbd className="text-[10px] text-muted/50 bg-white/[0.06] px-1.5 py-0.5 rounded font-mono">
                 ESC
@@ -182,7 +221,7 @@ export default function CommandPalette() {
             </div>
 
             {/* Commands List */}
-            <div className="max-h-[300px] overflow-y-auto py-2">
+            <div ref={listRef} className="max-h-[300px] overflow-y-auto py-2">
               {filtered.length === 0 ? (
                 <div className="px-4 py-8 text-center text-sm text-muted">
                   No commands found
@@ -197,22 +236,32 @@ export default function CommandPalette() {
                         <div className="px-4 py-1.5 text-[10px] uppercase tracking-wider text-muted/50 font-medium">
                           {category === "navigation" ? "Navigation" : "Actions"}
                         </div>
-                        {items.map((cmd) => (
-                          <button
-                            key={cmd.id}
-                            onClick={() => handleSelect(cmd)}
-                            className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-muted hover:text-white hover:bg-white/[0.04] transition-glass"
-                          >
-                            <span className="text-muted/60">{cmd.icon}</span>
-                            <span className="flex-1 text-left">{cmd.label}</span>
-                            {cmd.shortcut && (
-                              <kbd className="text-[10px] text-muted/40 bg-white/[0.04] px-1.5 py-0.5 rounded font-mono">
-                                {cmd.shortcut}
-                              </kbd>
-                            )}
-                            <ArrowRight size={12} className="text-muted/30" />
-                          </button>
-                        ))}
+                        {items.map((cmd, idx) => {
+                          const globalIdx = filtered.indexOf(cmd);
+                          const isSelected = globalIdx === selectedIndex;
+                          return (
+                            <button
+                              key={cmd.id}
+                              data-index={globalIdx}
+                              onClick={() => handleSelect(cmd)}
+                              onMouseEnter={() => setSelectedIndex(globalIdx)}
+                              className={`w-full flex items-center gap-3 px-4 py-2.5 text-sm transition-glass ${
+                                isSelected
+                                  ? "text-white bg-white/[0.06]"
+                                  : "text-muted hover:text-white hover:bg-white/[0.04]"
+                              }`}
+                            >
+                              <span className={isSelected ? "text-blue-400" : "text-muted/60"}>{cmd.icon}</span>
+                              <span className="flex-1 text-left">{cmd.label}</span>
+                              {cmd.shortcut && (
+                                <kbd className="text-[10px] text-muted/40 bg-white/[0.04] px-1.5 py-0.5 rounded font-mono">
+                                  {cmd.shortcut}
+                                </kbd>
+                              )}
+                              <ArrowRight size={12} className={isSelected ? "text-blue-400" : "text-muted/30"} />
+                            </button>
+                          );
+                        })}
                       </div>
                     );
                   })}

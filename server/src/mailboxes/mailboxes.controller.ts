@@ -13,7 +13,7 @@ import { OrgMemberGuard } from '../common/guards/org-member.guard';
 import { OrgId } from '../common/decorators/org-id.decorator';
 import { MailboxesService } from './mailboxes.service';
 
-@Controller('v1/mailboxes')
+@Controller('mailboxes')
 @UseGuards(JwtAuthGuard, OrgMemberGuard)
 export class MailboxesController {
   constructor(private readonly mailboxesService: MailboxesService) {}

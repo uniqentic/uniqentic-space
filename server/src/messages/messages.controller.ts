@@ -13,8 +13,8 @@ import { OrgMemberGuard } from '../common/guards/org-member.guard';
 import { OrgId } from '../common/decorators/org-id.decorator';
 import { MessagesService } from './messages.service';
 
-@Controller('v1')
-@UseGuards(JwtAuthGuard)
+@Controller('')
+@UseGuards(JwtAuthGuard, OrgMemberGuard)
 export class MessagesController {
   constructor(private readonly messagesService: MessagesService) {}
 
@@ -30,6 +30,7 @@ export class MessagesController {
     @Query('limit') limit?: string,
   ) {
     return this.messagesService.findAll(
+      orgId,
       mailboxId,
       folder,
       cursor,
@@ -41,15 +42,17 @@ export class MessagesController {
    * Get a single message with full body.
    */
   @Get('messages/:id')
-  async findOne(@Param('id') id: string) {
-    return this.messagesService.findOne(id);
+  async findOne(
+    @OrgId() orgId: string,
+    @Param('id') id: string,
+  ) {
+    return this.messagesService.findOne(orgId, id);
   }
 
   /**
    * Search messages across the organization.
    */
   @Get('messages/search')
-  @UseGuards(OrgMemberGuard)
   async search(
     @OrgId() orgId: string,
     @Query('q') query: string,
@@ -65,6 +68,7 @@ export class MessagesController {
    */
   @Post('messages/send')
   async send(
+    @OrgId() orgId: string,
     @Body()
     body: {
       mailboxId: string;
@@ -73,6 +77,9 @@ export class MessagesController {
       bcc?: string[];
       subject: string;
       body: string;
+      inReplyTo?: string;
+      threadId?: string;
+      references?: string;
       attachments?: Array<{
         filename: string;
         content: string;
@@ -80,7 +87,7 @@ export class MessagesController {
       }>;
     },
   ) {
-    return this.messagesService.send(body);
+    return this.messagesService.send(orgId, body);
   }
 
   /**
@@ -88,10 +95,11 @@ export class MessagesController {
    */
   @Post('messages/:id/move')
   async move(
+    @OrgId() orgId: string,
     @Param('id') id: string,
     @Body() body: { targetFolder: string },
   ) {
-    return this.messagesService.move(id, body.targetFolder);
+    return this.messagesService.move(orgId, id, body.targetFolder);
   }
 
   /**
@@ -99,17 +107,32 @@ export class MessagesController {
    */
   @Post('messages/:id/mark')
   async mark(
+    @OrgId() orgId: string,
     @Param('id') id: string,
     @Body() body: { isRead: boolean },
   ) {
-    return this.messagesService.mark(id, body.isRead);
+    return this.messagesService.mark(orgId, id, body.isRead);
+  }
+
+  /**
+   * Toggle star/unstar on a message.
+   */
+  @Post('messages/:id/star')
+  async toggleStar(
+    @OrgId() orgId: string,
+    @Param('id') id: string,
+  ) {
+    return this.messagesService.toggleStar(orgId, id);
   }
 
   /**
    * Delete a message.
    */
   @Delete('messages/:id')
-  async remove(@Param('id') id: string) {
-    return this.messagesService.remove(id);
+  async remove(
+    @OrgId() orgId: string,
+    @Param('id') id: string,
+  ) {
+    return this.messagesService.remove(orgId, id);
   }
 }

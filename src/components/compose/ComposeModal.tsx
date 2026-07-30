@@ -1,23 +1,18 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   X,
-  Minus,
-  Maximize2,
   Paperclip,
-  Clock,
-  FileText,
-  PenLine,
   Send,
   ChevronDown,
 } from "lucide-react";
 import { useAppStore } from "@/lib/store";
 
 export default function ComposeModal() {
-  const { composeOpen, setComposeOpen, mailboxes } = useAppStore();
-  const [from, setFrom] = useState(mailboxes[0]?.id || "");
+  const { composeOpen, composeDraft, setComposeOpen, setComposeDraft, mailboxes, sendEmail } = useAppStore();
+  const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [cc, setCc] = useState("");
   const [bcc, setBcc] = useState("");
@@ -25,18 +20,136 @@ export default function ComposeModal() {
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const [attachments, setAttachments] = useState<File[]>([]);
 
-  const handleSend = () => {
-    setSending(true);
-    setTimeout(() => {
-      setSending(false);
-      setTo("");
-      setCc("");
+  // Update `from` when mailboxes load (after initial mount)
+  useEffect(() => {
+    if (!from && mailboxes.length > 0) {
+      setFrom(mailboxes[0].id);
+    }
+  }, [mailboxes, from]);
+
+  // Reset form when modal opens — use composeDraft for pre-fill if available
+  useEffect(() => {
+    if (composeOpen) {
+      setFrom(mailboxes[0]?.id || "");
+      setTo(composeDraft?.to ?? "");
+      setCc(composeDraft?.cc ?? "");
       setBcc("");
-      setSubject("");
-      setBody("");
-      setComposeOpen(false);
-    }, 1500);
+      setShowCc(composeDraft?.cc ? true : false);
+      setSubject(composeDraft?.subject ?? "");
+      setBody(composeDraft?.body ?? "");
+      setSending(false);
+      setError("");
+      setSuccess("");
+      setAttachments([]);
+      // Clear draft after it has been consumed
+      setComposeDraft(null);
+    }
+  }, [composeOpen, mailboxes]);
+
+  const hasContent = to.trim() || cc.trim() || bcc.trim() || subject.trim() || body.trim() || attachments.length > 0;
+
+  const handleClose = () => {
+    if (hasContent) {
+      const confirmed = window.confirm("You have unsaved content. Are you sure you want to discard this message?");
+      if (!confirmed) return;
+    }
+    setComposeOpen(false);
+  };
+
+  const handleBackdropClick = () => {
+    if (hasContent) {
+      const confirmed = window.confirm("You have unsaved content. Are you sure you want to discard this message?");
+      if (!confirmed) return;
+    }
+    setComposeOpen(false);
+  };
+
+  const handleSend = async () => {
+    if (!from) {
+      setError("Please select a sender address.");
+      return;
+    }
+    if (!to.trim()) {
+      setError("Please enter at least one recipient.");
+      return;
+    }
+    if (!subject.trim()) {
+      setError("Please enter a subject.");
+      return;
+    }
+
+    setSending(true);
+    setError("");
+    setSuccess("");
+
+    try {
+      const toArr = to.split(",").map((s) => s.trim()).filter(Boolean);
+      const ccArr = cc ? cc.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+      const bccArr = bcc ? bcc.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+
+      // Convert File objects to base64 attachment payloads
+      const attachmentPayloads = attachments.length > 0
+        ? await Promise.all(
+            attachments.map(
+              (file) =>
+                new Promise<{ filename: string; content: string; contentType: string }>(
+                  (resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      const dataUrl = reader.result as string;
+                      const base64 = dataUrl.split(",")[1];
+                      resolve({
+                        filename: file.name,
+                        content: base64,
+                        contentType: file.type || "application/octet-stream",
+                      });
+                    };
+                    reader.onerror = reject;
+                    reader.readAsDataURL(file);
+                  },
+                ),
+            ),
+          )
+        : undefined;
+
+      await sendEmail({
+        mailboxId: from,
+        to: toArr,
+        cc: ccArr,
+        bcc: bccArr,
+        subject,
+        body,
+        attachments: attachmentPayloads,
+      });
+
+      setSuccess("Message sent successfully.");
+
+      // Close modal shortly after success so user sees the feedback
+      setTimeout(() => {
+        setComposeOpen(false);
+      }, 800);
+    } catch (err: any) {
+      setError(err.message || "Failed to send email. Please try again.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (files) {
+      setAttachments((prev) => [...prev, ...Array.from(files)]);
+    }
+    // Reset the input so the same file can be re-selected
+    e.target.value = "";
+  };
+
+  const removeAttachment = (index: number) => {
+    setAttachments((prev) => prev.filter((_, i) => i !== index));
   };
 
   return (
@@ -47,7 +160,7 @@ export default function ComposeModal() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm"
-          onClick={() => setComposeOpen(false)}
+          onClick={handleBackdropClick}
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 20 }}
@@ -61,14 +174,8 @@ export default function ComposeModal() {
             <div className="flex items-center justify-between px-5 py-3 border-b border-border/30">
               <h3 className="text-sm font-semibold text-white">New Message</h3>
               <div className="flex items-center gap-1">
-                <button className="p-1.5 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass">
-                  <Minus size={14} />
-                </button>
-                <button className="p-1.5 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass">
-                  <Maximize2 size={14} />
-                </button>
                 <button
-                  onClick={() => setComposeOpen(false)}
+                  onClick={handleClose}
                   className="p-1.5 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass"
                 >
                   <X size={14} />
@@ -104,7 +211,7 @@ export default function ComposeModal() {
                   type="text"
                   value={to}
                   onChange={(e) => setTo(e.target.value)}
-                  placeholder="Recipients"
+                  placeholder="Recipients (comma-separated)"
                   className="flex-1 bg-transparent text-sm text-white outline-none placeholder-muted/50"
                 />
                 <button
@@ -165,29 +272,63 @@ export default function ComposeModal() {
                 className="w-full bg-transparent text-sm text-white placeholder-muted/50 outline-none resize-none min-h-[200px] mt-3"
                 rows={8}
               />
+
+              {/* Attachments list */}
+              {attachments.length > 0 && (
+                <div className="flex flex-wrap gap-2 mt-2">
+                  {attachments.map((file, i) => (
+                    <span
+                      key={`${file.name}-${i}`}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.06] text-xs text-white/80"
+                    >
+                      <Paperclip size={10} />
+                      {file.name}
+                      <button
+                        onClick={() => removeAttachment(i)}
+                        className="ml-1 text-muted hover:text-red-400 transition-colors"
+                      >
+                        <X size={10} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
+
+            {/* Error */}
+            {error && (
+              <div className="px-5 pb-2">
+                <p className="text-xs text-red-400">{error}</p>
+              </div>
+            )}
+
+            {/* Success */}
+            {success && (
+              <div className="px-5 pb-2">
+                <p className="text-xs text-emerald-400">{success}</p>
+              </div>
+            )}
 
             {/* Footer */}
             <div className="flex items-center justify-between px-5 py-3 border-t border-border/30">
               <div className="flex items-center gap-1">
-                <button className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass">
+                <label
+                  className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass cursor-pointer relative overflow-hidden"
+                  title="Attach files"
+                >
                   <Paperclip size={16} />
-                </button>
-                <button className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass">
-                  <Clock size={16} />
-                </button>
-                <button className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass">
-                  <FileText size={16} />
-                </button>
-                <button className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass">
-                  <PenLine size={16} />
-                </button>
+                  <input
+                    type="file"
+                    multiple
+                    onChange={handleFileChange}
+                    className="absolute inset-0 opacity-0 cursor-pointer"
+                  />
+                </label>
               </div>
               <div className="flex items-center gap-3">
-                <span className="text-[10px] text-muted/50">Draft auto-saved</span>
                 <button
                   onClick={handleSend}
-                  disabled={sending}
+                  disabled={sending || !to.trim() || !subject.trim() || !from}
                   className="flex items-center gap-2 px-5 py-2 brand-gradient rounded-xl text-white text-sm font-semibold shadow-lg shadow-blue-500/20 disabled:opacity-60 transition-glass"
                 >
                   {sending ? (

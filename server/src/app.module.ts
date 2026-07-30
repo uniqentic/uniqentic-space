@@ -8,7 +8,7 @@ import { MessagesModule } from './messages/messages.module';
 import { TeamModule } from './team/team.module';
 import { ApiKeysModule } from './api-keys/api-keys.module';
 import { ImapWorkerModule } from './imap-worker/imap-worker.module';
-import { WebSocketGateway } from './common/websocket.gateway';
+import { StreamGateway } from './common/websocket.gateway';
 
 @Module({
   imports: [
@@ -45,6 +45,6 @@ import { WebSocketGateway } from './common/websocket.gateway';
     ApiKeysModule,
     ImapWorkerModule,
   ],
-  providers: [WebSocketGateway],
+  providers: [StreamGateway],
 })
 export class AppModule {}

@@ -8,7 +8,7 @@ import { useAppStore } from "@/lib/store";
 
 export default function LoginPage() {
   const router = useRouter();
-  const { login } = useAppStore();
+  const { login, authError } = useAppStore();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -23,13 +23,15 @@ export default function LoginPage() {
       return;
     }
     setLoading(true);
-    // Simulate API call
-    await new Promise((r) => setTimeout(r, 800));
-    const success = login(email, password);
-    if (success) {
-      router.push("/");
-    } else {
-      setError("Invalid credentials");
+    try {
+      const success = await login(email, password);
+      if (success) {
+        router.push("/");
+      } else {
+        setError(useAppStore.getState().authError || "Invalid email or password");
+      }
+    } catch (e: any) {
+      setError(e.message || "Login failed. Please try again.");
     }
     setLoading(false);
   };
@@ -61,9 +63,9 @@ export default function LoginPage() {
           <h2 className="text-lg font-semibold text-white mb-1">Welcome back</h2>
           <p className="text-sm text-muted mb-6">Sign in to your account</p>
 
-          {/* OAuth Buttons */}
+          {/* OAuth Buttons — Coming Soon */}
           <div className="grid grid-cols-2 gap-3 mb-6">
-            <button className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.04] border border-border/50 text-sm text-white hover:bg-white/[0.08] transition-glass">
+            <button disabled className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.04] border border-border/50 text-sm text-muted/50 cursor-not-allowed opacity-60">
               <svg className="w-4 h-4" viewBox="0 0 24 24">
                 <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z" />
                 <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
@@ -72,7 +74,7 @@ export default function LoginPage() {
               </svg>
               Google
             </button>
-            <button className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.04] border border-border/50 text-sm text-white hover:bg-white/[0.08] transition-glass">
+            <button disabled className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.04] border border-border/50 text-sm text-muted/50 cursor-not-allowed opacity-60">
               <svg className="w-4 h-4" viewBox="0 0 24 24" fill="#00A4EF">
                 <path d="M11.4 24H0V12.6h11.4V24zM24 24H12.6V12.6H24V24zM11.4 11.4H0V0h11.4v11.4zM24 11.4H12.6V0H24v11.4z" />
               </svg>
@@ -123,13 +125,13 @@ export default function LoginPage() {
               </div>
             </div>
 
-            {error && (
+            {(error || authError) && (
               <motion.p
                 initial={{ opacity: 0, y: -4 }}
                 animate={{ opacity: 1, y: 0 }}
                 className="text-xs text-red-400"
               >
-                {error}
+                {error || authError}
               </motion.p>
             )}
 

@@ -1,12 +1,14 @@
 import {
   Injectable,
   OnModuleDestroy,
+  OnApplicationBootstrap,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { ImapFlow, FetchMessageObject } from 'imapflow';
 import { Worker, Queue } from 'bullmq';
 import * as crypto from 'crypto';
+import { simpleParser } from 'mailparser';
 
 interface ActiveConnection {
   client: ImapFlow;
@@ -23,19 +25,20 @@ const MAX_RECONNECT_ATTEMPTS = 10;
 const BASE_RECONNECT_DELAY_MS = 1000;
 
 @Injectable()
-export class ImapWorkerService implements OnModuleDestroy {
+export class ImapWorkerService implements OnModuleDestroy, OnApplicationBootstrap {
   private readonly logger = new Logger(ImapWorkerService.name);
   private readonly connections = new Map<string, ActiveConnection>();
   private syncQueue: Queue;
   private syncWorker: Worker;
 
   constructor(private readonly prisma: PrismaService) {
-    this.syncQueue = new Queue('imap-sync', {
-      connection: {
-        host: process.env.REDIS_HOST ?? 'localhost',
-        port: parseInt(process.env.REDIS_PORT ?? '6379', 10),
-      },
-    });
+    const redisConnection = {
+      host: process.env.REDIS_HOST ?? 'localhost',
+      port: parseInt(process.env.REDIS_PORT ?? '6379', 10),
+      password: process.env.REDIS_PASSWORD,
+    };
+
+    this.syncQueue = new Queue('imap-sync', { connection: redisConnection });
 
     this.syncWorker = new Worker(
       'imap-sync',
@@ -45,10 +48,7 @@ export class ImapWorkerService implements OnModuleDestroy {
         await this.startSync(mailboxId);
       },
       {
-        connection: {
-          host: process.env.REDIS_HOST ?? 'localhost',
-          port: parseInt(process.env.REDIS_PORT ?? '6379', 10),
-        },
+        connection: redisConnection,
         concurrency: 5,
       },
     );
@@ -68,6 +68,42 @@ export class ImapWorkerService implements OnModuleDestroy {
     }
     await this.syncWorker.close();
     await this.syncQueue.close();
+  }
+
+  /**
+   * On server startup, scan for existing mailboxes that need syncing
+   * and enqueue sync jobs for them.
+   */
+  async onApplicationBootstrap() {
+    this.logger.log('Scanning for mailboxes that need syncing...');
+    const mailboxes = await this.prisma.mailbox.findMany({
+      where: {
+        status: { in: ['SYNCING', 'SYNCED'] },
+      },
+      select: { id: true, email: true, status: true },
+    });
+
+    if (mailboxes.length === 0) {
+      this.logger.log('No mailboxes found needing sync');
+      return;
+    }
+
+    this.logger.log(`Found ${mailboxes.length} mailboxes to sync`);
+    for (const mailbox of mailboxes) {
+      await this.enqueueSync(mailbox.id);
+    }
+  }
+
+  /**
+   * Enqueue a sync job for a mailbox. This is the public API
+   * that other modules can call to trigger IMAP sync.
+   */
+  async enqueueSync(mailboxId: string): Promise<void> {
+    await this.syncQueue.add('sync', { mailboxId }, {
+      attempts: 3,
+      backoff: { type: 'exponential', delay: 5000 },
+    });
+    this.logger.log(`Enqueued sync job for mailbox ${mailboxId}`);
   }
 
   /**
@@ -108,7 +144,14 @@ export class ImapWorkerService implements OnModuleDestroy {
         pass: password,
       },
       logger: false as any,
-      emitError: true,
+    });
+
+    // Always register an error handler immediately to prevent unhandled
+    // 'error' events from crashing the process (Node.js throws on unhandled
+    // EventEmitter errors).
+    client.on('error', (err: Error) => {
+      this.logger.error(`IMAP error for ${mailbox.email}: ${err.message}`);
+      this.handleReconnection(mailboxId);
     });
 
     const conn: ActiveConnection = {
@@ -130,12 +173,7 @@ export class ImapWorkerService implements OnModuleDestroy {
       // Reset reconnect attempts on successful connection
       conn.reconnectAttempts = 0;
 
-      // Set up event handlers
-      client.on('error', (err: Error) => {
-        this.logger.error(`IMAP error for ${mailbox.email}: ${err.message}`);
-        this.handleReconnection(mailboxId);
-      });
-
+      // Set up close handler (error handler already registered before connect)
       client.on('close', () => {
         this.logger.warn(`IMAP connection closed for ${mailbox.email}`);
         this.handleReconnection(mailboxId);
@@ -176,9 +214,9 @@ export class ImapWorkerService implements OnModuleDestroy {
       conn.reconnectTimer = null;
     }
 
-    // Logout from IMAP
+    // Logout from IMAP — only if the client is still connected
     try {
-      if (conn.client) {
+      if (conn.client && (conn.client as any).connected) {
         await conn.client.logout();
       }
     } catch {
@@ -193,8 +231,10 @@ export class ImapWorkerService implements OnModuleDestroy {
 
   /**
    * Attempt IDLE first; if the server doesn't support it, fall back to polling.
+   * After setup, performs an initial fetch of all messages.
    */
   private async startIdlingOrPolling(conn: ActiveConnection): Promise<void> {
+    let shouldPoll = false;
     try {
       const lock = await conn.client.getMailboxLock('INBOX');
 
@@ -216,7 +256,7 @@ export class ImapWorkerService implements OnModuleDestroy {
           this.logger.log(
             `IDLE not supported, falling back to polling for mailbox ${conn.mailboxId}`,
           );
-          this.startPolling(conn);
+          shouldPoll = true;
         }
       } finally {
         lock.release();
@@ -225,6 +265,15 @@ export class ImapWorkerService implements OnModuleDestroy {
       this.logger.warn(
         `Could not start IDLE for mailbox ${conn.mailboxId}: ${err.message}. Falling back to polling.`,
       );
+      shouldPoll = true;
+    }
+
+    // Initial fetch of existing messages (must be done outside the lock
+    // since fetchNewMessages also acquires a mailbox lock)
+    await this.fetchNewMessages(conn);
+
+    // Start polling if needed (after initial fetch)
+    if (shouldPoll) {
       this.startPolling(conn);
     }
   }
@@ -293,6 +342,8 @@ export class ImapWorkerService implements OnModuleDestroy {
 
   /**
    * Parse and store a single IMAP message in the database.
+   * Uses mailparser to properly parse MIME structure, extract
+   * HTML/text body, detect attachments, and thread by references.
    */
   private async processMessage(
     mailboxId: string,
@@ -313,12 +364,60 @@ export class ImapWorkerService implements OnModuleDestroy {
       });
       if (existing) return;
 
-      // Extract body content
-      const source = msg.source?.toString('utf-8') ?? '';
-      const snippet = source.substring(0, 500);
-      const bodyRef = this.storeBody(source);
+      // Parse the raw RFC822 source with mailparser
+      let htmlBody = '';
+      let textBody = '';
+      let hasAttachments = false;
+      let inReplyTo: string | null = null;
+      let references: string | null = null;
 
-      // Parse recipients
+      const source = msg.source?.toString('utf-8') ?? '';
+      if (source) {
+        try {
+          const parsed = await simpleParser(source, {
+            keepCidLinks: true,
+          });
+
+          htmlBody = parsed.html || '';
+          textBody = parsed.text || '';
+          hasAttachments = !!(parsed.attachments && parsed.attachments.length > 0);
+          inReplyTo = parsed.inReplyTo || null;
+          references = parsed.references || null;
+        } catch (parseErr: any) {
+          this.logger.warn(
+            `Failed to parse MIME for UID ${msg.uid}: ${parseErr.message}. Falling back to raw source.`,
+          );
+          // Fallback: use raw source as text body
+          textBody = source;
+        }
+      }
+
+      // Use HTML body if available; otherwise convert plain text to HTML
+      // so that line breaks render properly in the browser.
+      let displayBody = '';
+      if (htmlBody) {
+        // Only convert \n to <br> in HTML if the body lacks block-level tags
+        // (some emails have HTML with raw text and no <br>/<p> tags)
+        const hasBlockTags = /<(br|p|div|li|h[1-6]|blockquote|tr)\b/i.test(htmlBody);
+        if (hasBlockTags) {
+          displayBody = htmlBody;
+        } else {
+          displayBody = htmlBody.replace(/\r\n/g, '<br>').replace(/\n/g, '<br>');
+        }
+      } else if (textBody) {
+        displayBody = textBody
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/\r\n/g, '<br>')
+          .replace(/\n/g, '<br>');
+      }
+      const snippet = textBody
+        ? textBody.replace(/\s+/g, ' ').trim().substring(0, 300)
+        : (htmlBody ? htmlBody.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().substring(0, 300) : '');
+      const bodyRef = this.storeBody(displayBody);
+
+      // Parse recipients from envelope
       const toRecipients = envelope.to
         ? JSON.stringify(envelope.to.map((a) => ({ name: a.name, address: a.address })))
         : '[]';
@@ -326,8 +425,38 @@ export class ImapWorkerService implements OnModuleDestroy {
         ? JSON.stringify(envelope.cc.map((a) => ({ name: a.name, address: a.address })))
         : null;
 
-      // Determine thread ID from message references
-      const threadId = envelope.messageId ?? crypto.randomUUID();
+      // Threading: use In-Reply-To or References to find the parent thread.
+      // If the message references another message, use that message's threadId.
+      // Otherwise, use the messageId as the thread root.
+      let threadId = (envelope.messageId ?? crypto.randomUUID()).replace(/[<>]/g, '');
+
+      if (inReplyTo || references) {
+        // Try to find an existing message that this is a reply to
+        const refIds: string[] = [];
+        if (inReplyTo) {
+          // In-Reply-To may contain angle brackets — strip them
+          refIds.push(inReplyTo.replace(/[<>]/g, ''));
+        }
+        if (references) {
+          // References is a space-separated list of message-ids
+          const refs = references.split(/\s+/).map((r) => r.replace(/[<>]/g, '')).filter(Boolean);
+          refIds.push(...refs);
+        }
+
+        // Look up any existing message by msgid
+        if (refIds.length > 0) {
+          const parentMessage = await this.prisma.message.findFirst({
+            where: {
+              mailboxId,
+              msgid: { in: refIds },
+            },
+            select: { threadId: true },
+          });
+          if (parentMessage && parentMessage.threadId) {
+            threadId = parentMessage.threadId;
+          }
+        }
+      }
 
       const message = await this.prisma.message.create({
         data: {
@@ -341,10 +470,10 @@ export class ImapWorkerService implements OnModuleDestroy {
           subject: envelope.subject ?? '(no subject)',
           snippet,
           bodyRef,
-          hasAttachments: false, // Would need to parse MIME structure
+          hasAttachments,
           isRead: msg.flags?.has('\\Seen') ?? false,
           uid: msg.uid,
-          msgid: envelope.messageId ?? null,
+          msgid: (envelope.messageId ?? null)?.replace(/[<>]/g, '') ?? null,
           receivedAt: envelope.date ?? new Date(),
         },
       });
@@ -408,7 +537,9 @@ export class ImapWorkerService implements OnModuleDestroy {
       try {
         // Clean up old client
         try {
-          await conn.client.logout();
+          if ((conn.client as any).connected) {
+            await conn.client.logout();
+          }
         } catch {
           // Ignore
         }
@@ -429,7 +560,7 @@ export class ImapWorkerService implements OnModuleDestroy {
    */
   private emitMessageReceived(mailboxId: string, messageId: string): void {
     // Using the global event emitter pattern
-    // The WebSocketGateway subscribes to these events
+    // The StreamGateway subscribes to these events
     if (typeof globalThis.__wsEmit === 'function') {
       globalThis.__wsEmit('message.received', { mailboxId, messageId });
     }
@@ -440,7 +571,7 @@ export class ImapWorkerService implements OnModuleDestroy {
   private decryptCredential(encryptedRef: string): string {
     const algorithm = 'aes-256-gcm';
     const key = Buffer.from(
-      process.env.CREDENTIAL_ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef',
+      process.env.CREDENTIAL_ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       'hex',
     );
     const [ivHex, authTagHex, ciphertext] = encryptedRef.split(':');
@@ -456,7 +587,7 @@ export class ImapWorkerService implements OnModuleDestroy {
   private storeBody(body: string): string {
     const algorithm = 'aes-256-gcm';
     const key = Buffer.from(
-      process.env.CREDENTIAL_ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef',
+      process.env.CREDENTIAL_ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       'hex',
     );
     const iv = crypto.randomBytes(16);

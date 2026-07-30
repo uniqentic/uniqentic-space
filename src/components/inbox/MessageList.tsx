@@ -20,7 +20,7 @@ import {
   PenLine,
 } from "lucide-react";
 import { useAppStore } from "@/lib/store";
-import type { Thread } from "@/lib/types";
+import type { Thread, Mailbox } from "@/lib/types";
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
@@ -37,7 +37,12 @@ const labelColorMap: Record<string, string> = {
   Urgent: "bg-rose-500/20 text-rose-300 border-rose-500/30",
 };
 
-function filterThreads(threads: Thread[], activeNav: string, activeMailboxId: string | null): Thread[] {
+function filterThreads(
+  threads: Thread[],
+  activeNav: string,
+  activeMailboxId: string | null,
+  mailboxEmails: string[]
+): Thread[] {
   let filtered = threads;
 
   if (activeMailboxId) {
@@ -49,20 +54,21 @@ function filterThreads(threads: Thread[], activeNav: string, activeMailboxId: st
       filtered = filtered.filter((t) => t.isStarred);
       break;
     case "sent":
-      // In a real app this would filter by "from" being the user
-      filtered = [];
+      filtered = filtered.filter((t) =>
+        t.messages.some((m) => mailboxEmails.includes(m.from.email))
+      );
       break;
     case "drafts":
-      filtered = [];
+      filtered = filtered.filter((t) => t.isDraft);
       break;
     case "snoozed":
       filtered = [];
       break;
     case "spam":
-      filtered = [];
+      filtered = filtered.filter((t) => t.folder === "Spam");
       break;
     case "trash":
-      filtered = [];
+      filtered = filtered.filter((t) => t.folder === "Trash");
       break;
     case "archive":
       filtered = filtered.filter((t) => t.labels.includes("Archive"));
@@ -271,14 +277,24 @@ export default function MessageList() {
     setActiveThread,
     toggleStar,
     setComposeOpen,
+    markMessage,
+    moveMessage,
+    deleteMessage,
+    refreshMessages,
   } = useAppStore();
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const [filter, setFilter] = useState<"all" | "unread" | "starred" | "attachments">("all");
+  const [refreshing, setRefreshing] = useState(false);
+
+  const mailboxEmails = useMemo(
+    () => mailboxes.map((m) => m.email),
+    [mailboxes]
+  );
 
   const filteredThreads = useMemo(() => {
-    let result = filterThreads(threads, activeNav, activeMailboxId);
+    let result = filterThreads(threads, activeNav, activeMailboxId, mailboxEmails);
     switch (filter) {
       case "unread":
         result = result.filter((t) => !t.isRead);
@@ -291,7 +307,7 @@ export default function MessageList() {
         break;
     }
     return result;
-  }, [threads, activeNav, activeMailboxId, filter]);
+  }, [threads, activeNav, activeMailboxId, filter, mailboxEmails]);
 
   const selectionMode = selectedIds.size > 0;
 
@@ -313,6 +329,51 @@ export default function MessageList() {
   };
 
   const clearSelection = () => setSelectedIds(new Set());
+
+  const handleBulkMarkRead = async () => {
+    const ids = Array.from(selectedIds);
+    for (const threadId of ids) {
+      const thread = threads.find((t) => t.id === threadId);
+      if (thread) {
+        for (const msg of thread.messages) {
+          await markMessage(msg.id, true);
+        }
+      }
+    }
+    clearSelection();
+  };
+
+  const handleBulkArchive = async () => {
+    const ids = Array.from(selectedIds);
+    for (const threadId of ids) {
+      const thread = threads.find((t) => t.id === threadId);
+      if (thread) {
+        for (const msg of thread.messages) {
+          await moveMessage(msg.id, "Archive");
+        }
+      }
+    }
+    clearSelection();
+  };
+
+  const handleBulkDelete = async () => {
+    const ids = Array.from(selectedIds);
+    for (const threadId of ids) {
+      const thread = threads.find((t) => t.id === threadId);
+      if (thread) {
+        for (const msg of thread.messages) {
+          await deleteMessage(msg.id);
+        }
+      }
+    }
+    clearSelection();
+  };
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    await refreshMessages();
+    setRefreshing(false);
+  };
 
   const mailboxColorFor = (mailboxId: string) =>
     mailboxes.find((m) => m.id === mailboxId)?.color ?? "#2563EB";
@@ -336,7 +397,7 @@ export default function MessageList() {
     : "All Inboxes";
 
   return (
-    <div className="flex flex-col flex-1 min-w-[380px] max-w-[440px] h-full glass-subtle rounded-2xl overflow-hidden">
+    <div className="flex flex-col flex-1 min-h-0 min-w-[380px] max-w-[440px] h-full glass-subtle rounded-2xl overflow-hidden">
       {/* Header */}
       <div className="flex items-center justify-between px-4 pt-4 pb-2">
         <div>
@@ -347,6 +408,15 @@ export default function MessageList() {
         </div>
 
         <div className="flex items-center gap-1.5">
+          {/* Refresh */}
+          <button
+            onClick={handleRefresh}
+            className="p-2 rounded-lg text-muted hover:text-text hover:bg-white/5 transition-colors"
+            title="Refresh"
+          >
+            <RefreshCw size={16} className={refreshing ? "animate-spin" : ""} />
+          </button>
+
           {/* Filter dropdown */}
           <div className="relative">
             <button
@@ -416,13 +486,13 @@ export default function MessageList() {
                 {selectedIds.size} selected
               </span>
               <span className="flex-1" />
-              <button className="p-1.5 rounded-md text-muted hover:text-text hover:bg-white/5 transition-colors" title="Mark read">
+              <button onClick={handleBulkMarkRead} className="p-1.5 rounded-md text-muted hover:text-text hover:bg-white/5 transition-colors" title="Mark read">
                 <MailOpen size={14} />
               </button>
-              <button className="p-1.5 rounded-md text-muted hover:text-text hover:bg-white/5 transition-colors" title="Archive">
+              <button onClick={handleBulkArchive} className="p-1.5 rounded-md text-muted hover:text-text hover:bg-white/5 transition-colors" title="Archive">
                 <Archive size={14} />
               </button>
-              <button className="p-1.5 rounded-md text-muted hover:text-red-400 hover:bg-red-500/10 transition-colors" title="Delete">
+              <button onClick={handleBulkDelete} className="p-1.5 rounded-md text-muted hover:text-red-400 hover:bg-red-500/10 transition-colors" title="Delete">
                 <Trash2 size={14} />
               </button>
               <button
@@ -437,7 +507,7 @@ export default function MessageList() {
       </AnimatePresence>
 
       {/* Thread list */}
-      <div className="flex-1 overflow-y-auto overflow-x-hidden py-2">
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden py-2">
         {filteredThreads.length === 0 ? (
           /* Empty state */
           <div className="flex flex-col items-center justify-center h-full text-center px-8 py-16">

@@ -1,5 +1,6 @@
 "use client";
 
+import { useState, useRef, useEffect } from "react";
 import { Search, Bell, Settings, LogOut } from "lucide-react";
 import { useAppStore } from "@/lib/store";
 
@@ -14,12 +15,28 @@ export default function TopBar() {
     logout,
   } = useAppStore();
 
+  const [notifOpen, setNotifOpen] = useState(false);
+  const notifRef = useRef<HTMLDivElement>(null);
+
   const activeMailbox = mailboxes.find((m) => m.id === activeMailboxId);
   const title = activeMailbox
     ? activeMailbox.displayName
     : activeNav === "inbox"
     ? "All Inboxes"
     : activeNav.charAt(0).toUpperCase() + activeNav.slice(1);
+
+  // Close notification dropdown on outside click
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    if (notifOpen) {
+      document.addEventListener("mousedown", handleClickOutside);
+    }
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [notifOpen]);
 
   return (
     <header className="h-14 flex items-center gap-4 px-4 border-b border-border/50 shrink-0">
@@ -42,10 +59,19 @@ export default function TopBar() {
 
       {/* Right */}
       <div className="flex items-center gap-2 min-w-[140px] justify-end">
-        <button className="relative p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.04] transition-glass">
-          <Bell size={18} />
-          <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-blue-500" />
-        </button>
+        <div className="relative" ref={notifRef}>
+          <button
+            onClick={() => setNotifOpen(!notifOpen)}
+            className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.04] transition-glass"
+          >
+            <Bell size={18} />
+          </button>
+          {notifOpen && (
+            <div className="absolute right-0 top-full mt-1 z-50 glass rounded-xl py-3 px-4 min-w-[200px] shadow-xl border border-white/10">
+              <p className="text-xs text-muted">No new notifications</p>
+            </div>
+          )}
+        </div>
         <button
           onClick={() => setSettingsOpen(true)}
           className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.04] transition-glass"

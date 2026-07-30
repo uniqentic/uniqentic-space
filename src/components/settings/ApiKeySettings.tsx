@@ -6,15 +6,11 @@ import {
   Plus,
   Copy,
   Trash2,
-  Eye,
-  EyeOff,
   AlertTriangle,
   Check,
-  X,
   Key,
 } from "lucide-react";
-import { mockApiKeys } from "@/lib/mock-data";
-import { ApiKey } from "@/lib/types";
+import { useAppStore } from "@/lib/store";
 
 const scopeColors: Record<string, string> = {
   read: "bg-blue-500/15 text-blue-300 border-blue-500/20",
@@ -24,39 +20,42 @@ const scopeColors: Record<string, string> = {
 };
 
 export default function ApiKeySettings() {
-  const [keys, setKeys] = useState<ApiKey[]>(mockApiKeys);
+  const { apiKeys, createApiKey, revokeApiKey, apiKeysError } = useAppStore();
   const [showCreate, setShowCreate] = useState(false);
   const [newKeyName, setNewKeyName] = useState("");
   const [newKeyScopes, setNewKeyScopes] = useState<string[]>(["read"]);
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [creating, setCreating] = useState(false);
 
   const allScopes = ["read", "send", "manage-mailboxes", "admin"];
 
-  const handleCreate = () => {
+  const handleCreate = async () => {
     if (!newKeyName.trim()) return;
-    const newKey: ApiKey = {
-      id: `key-${Date.now()}`,
-      name: newKeyName,
-      scopes: newKeyScopes as ApiKey["scopes"],
-      createdAt: new Date().toISOString(),
-      lastUsedAt: null,
-      prefix: `usp_${newKeyScopes[0]}_...${Math.random().toString(36).slice(2, 6)}`,
-    };
-    setKeys([...keys, newKey]);
-    setRevealedKey(newKey.id);
-    setNewKeyName("");
-    setNewKeyScopes(["read"]);
-    setShowCreate(false);
+    setCreating(true);
+    try {
+      const result = await createApiKey(newKeyName, newKeyScopes);
+      if (result?.rawKey) {
+        setRevealedKey(result.rawKey);
+      }
+      setNewKeyName("");
+      setNewKeyScopes(["read"]);
+      setShowCreate(false);
+    } finally {
+      setCreating(false);
+    }
   };
 
-  const handleCopy = () => {
+  const handleCopy = (text: string) => {
+    navigator.clipboard.writeText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleRevoke = (id: string) => {
-    setKeys(keys.filter((k) => k.id !== id));
+  const handleRevoke = async (id: string) => {
+    const confirmed = window.confirm('Are you sure you want to revoke this API key? Any integrations using it will stop working.');
+    if (!confirmed) return;
+    await revokeApiKey(id);
   };
 
   return (
@@ -124,10 +123,11 @@ export default function ApiKeySettings() {
               <div className="flex items-center gap-3">
                 <button
                   onClick={handleCreate}
-                  className="flex items-center gap-2 px-4 py-2 brand-gradient rounded-xl text-white text-sm font-semibold"
+                  disabled={creating}
+                  className="flex items-center gap-2 px-4 py-2 brand-gradient rounded-xl text-white text-sm font-semibold disabled:opacity-60"
                 >
                   <Key size={14} />
-                  Generate Key
+                  {creating ? "Generating..." : "Generate Key"}
                 </button>
                 <button
                   onClick={() => setShowCreate(false)}
@@ -158,12 +158,12 @@ export default function ApiKeySettings() {
                 </span>
               </div>
               <div className="flex items-center gap-2 bg-white/[0.04] rounded-xl px-4 py-3 mt-2">
-                <code className="flex-1 text-sm text-white font-mono">
-                  usp_live_sk_a8f2c3d1e4b5f6a7c8d9e0f1a2b3c4d5
+                <code className="flex-1 text-sm text-white font-mono break-all">
+                  {revealedKey}
                 </code>
                 <button
-                  onClick={handleCopy}
-                  className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass"
+                  onClick={() => handleCopy(revealedKey)}
+                  className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass shrink-0"
                 >
                   {copied ? (
                     <Check size={14} className="text-emerald-400" />
@@ -183,9 +183,21 @@ export default function ApiKeySettings() {
         )}
       </AnimatePresence>
 
+      {/* API Keys Error */}
+      {apiKeysError && (
+        <div className="glass-subtle glass-edge rounded-xl p-3 mb-4 border border-red-500/20">
+          <p className="text-xs text-red-400">{apiKeysError}</p>
+        </div>
+      )}
+
       {/* Key List */}
       <div className="space-y-3">
-        {keys.map((key) => (
+        {apiKeys.length === 0 && (
+          <div className="text-center py-12">
+            <p className="text-sm text-muted">No API keys yet. Generate one to get started.</p>
+          </div>
+        )}
+        {apiKeys.map((key) => (
           <motion.div
             key={key.id}
             layout

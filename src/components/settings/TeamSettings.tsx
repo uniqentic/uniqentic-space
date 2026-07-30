@@ -8,7 +8,6 @@ import {
   Mail,
   MoreHorizontal,
   Trash2,
-  Ban,
   Clock,
   CheckCircle2,
   XCircle,
@@ -21,7 +20,7 @@ import {
   Eye,
 } from "lucide-react";
 import { useAppStore } from "@/lib/store";
-import { TeamMember, UserRole } from "@/lib/types";
+import { UserRole } from "@/lib/types";
 
 const roleConfig: Record<UserRole, { label: string; color: string; icon: React.ReactNode }> = {
   owner: { label: "Owner", color: "bg-amber-500/15 text-amber-300 border-amber-500/20", icon: <Crown size={12} /> },
@@ -46,29 +45,39 @@ export default function TeamSettings() {
     updateMemberRole,
     removeMember,
     revokeInvitation,
+    teamError,
   } = useAppStore();
 
-  const [showInvite, setShowInvite] = useState(false);
+  const [showInviteForm, setShowInviteForm] = useState(false);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<UserRole>("member");
   const [inviteSent, setInviteSent] = useState(false);
+  const [inviteError, setInviteError] = useState("");
   const [menuOpen, setMenuOpen] = useState<string | null>(null);
 
   const activeMembers = teamMembers.filter((m) => m.status === "active");
   const pendingInvitations = invitations.filter((i) => i.status === "pending");
 
-  const handleInvite = () => {
+  const handleInvite = async () => {
     if (!inviteEmail.trim()) return;
-    inviteMember(inviteEmail, inviteRole);
-    setInviteSent(true);
-    setInviteEmail("");
-    setTimeout(() => {
-      setInviteSent(false);
-      setShowInviteForm(false);
-    }, 2000);
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(inviteEmail.trim())) {
+      setInviteError("Please enter a valid email address");
+      return;
+    }
+    setInviteError("");
+    try {
+      await inviteMember(inviteEmail, inviteRole);
+      setInviteSent(true);
+      setInviteEmail("");
+      setTimeout(() => {
+        setInviteSent(false);
+        setShowInviteForm(false);
+      }, 2000);
+    } catch (err: any) {
+      setInviteError(err.message || "Failed to send invitation");
+    }
   };
-
-  const [showInviteForm, setShowInviteForm] = useState(false);
 
   const canManage = user?.role === "owner" || user?.role === "admin";
 
@@ -143,6 +152,10 @@ export default function TeamSettings() {
                 <p className="text-xs text-muted">{roleDescriptions[inviteRole]}</p>
               </div>
 
+              {inviteError && (
+                <p className="text-xs text-red-400 mb-3">{inviteError}</p>
+              )}
+
               {inviteSent ? (
                 <motion.div
                   initial={{ opacity: 0, scale: 0.95 }}
@@ -165,6 +178,13 @@ export default function TeamSettings() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Team Error */}
+      {teamError && (
+        <div className="glass-subtle glass-edge rounded-xl p-3 mb-4 border border-red-500/20">
+          <p className="text-xs text-red-400">{teamError}</p>
+        </div>
+      )}
 
       {/* Stats */}
       <div className="grid grid-cols-3 gap-3 mb-6">
@@ -201,8 +221,8 @@ export default function TeamSettings() {
                 <div className="flex-1 min-w-0">
                   <p className="text-sm text-white truncate">{inv.email}</p>
                   <div className="flex items-center gap-2 mt-0.5">
-                    <span className={`text-[10px] px-2 py-0.5 rounded-full border ${roleConfig[inv.role].color}`}>
-                      {roleConfig[inv.role].label}
+                    <span className={`text-[10px] px-2 py-0.5 rounded-full border ${roleConfig[inv.role]?.color || "bg-white/5 text-muted border-white/10"}`}>
+                      {roleConfig[inv.role]?.label || inv.role}
                     </span>
                     <span className="text-[10px] text-muted/50">
                       Invited {new Date(inv.invitedAt).toLocaleDateString()}
@@ -253,9 +273,9 @@ export default function TeamSettings() {
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="text-sm text-white font-medium truncate">{member.name}</span>
-                  <span className={`text-[10px] px-2 py-0.5 rounded-full border inline-flex items-center gap-1 ${roleConfig[member.role].color}`}>
-                    {roleConfig[member.role].icon}
-                    {roleConfig[member.role].label}
+                  <span className={`text-[10px] px-2 py-0.5 rounded-full border inline-flex items-center gap-1 ${roleConfig[member.role]?.color || "bg-white/5 text-muted border-white/10"}`}>
+                    {roleConfig[member.role]?.icon}
+                    {roleConfig[member.role]?.label || member.role}
                   </span>
                 </div>
                 <p className="text-xs text-muted truncate">{member.email}</p>
@@ -290,6 +310,7 @@ export default function TeamSettings() {
                           <button
                             key={role}
                             onClick={() => {
+                              if (member.role !== role && !window.confirm(`Change role to ${roleConfig[role].label}?`)) return;
                               updateMemberRole(member.id, role);
                               setMenuOpen(null);
                             }}
@@ -306,6 +327,7 @@ export default function TeamSettings() {
                         <div className="h-px bg-border/50 my-1" />
                         <button
                           onClick={() => {
+                            if (!window.confirm('Are you sure you want to remove this member?')) return;
                             removeMember(member.id);
                             setMenuOpen(null);
                           }}
