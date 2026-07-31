@@ -12,6 +12,7 @@ import { OrgMemberGuard } from '../common/guards/org-member.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { OrgId } from '../common/decorators/org-id.decorator';
 import { ApiKeysService } from './api-keys.service';
+import { CreateApiKeyDto } from './dto/create-api-key.dto';
 
 @Controller('api-keys')
 @UseGuards(JwtAuthGuard, OrgMemberGuard)
@@ -22,7 +23,7 @@ export class ApiKeysController {
   async create(
     @OrgId() orgId: string,
     @CurrentUser() user: any,
-    @Body() body: { name: string; scopes: string[] },
+    @Body() body: CreateApiKeyDto,
   ) {
     return this.apiKeysService.create(orgId, user.id, body.name, body.scopes);
   }

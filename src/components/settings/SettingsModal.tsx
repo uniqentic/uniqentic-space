@@ -487,12 +487,42 @@ function AppearanceSettings() {
 /*  Security Settings                                                  */
 /* ------------------------------------------------------------------ */
 function SecuritySettings() {
+  const user = useAppStore((s) => s.user);
+  const setTwoFactorEnabled = useAppStore((s) => s.setTwoFactorEnabled);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [twoFA, setTwoFA] = useState(false);
   const [passwordError, setPasswordError] = useState("");
   const [passwordSaved, setPasswordSaved] = useState(false);
+
+  const [twoFAPromptOpen, setTwoFAPromptOpen] = useState(false);
+  const [twoFAPassword, setTwoFAPassword] = useState("");
+  const [twoFAError, setTwoFAError] = useState("");
+  const [twoFASaving, setTwoFASaving] = useState(false);
+  const twoFAEnabled = !!user?.twoFaEnabled;
+
+  const handleToggleTwoFA = () => {
+    setTwoFAError("");
+    setTwoFAPassword("");
+    setTwoFAPromptOpen(true);
+  };
+
+  const confirmToggleTwoFA = async () => {
+    if (!twoFAPassword) {
+      setTwoFAError("Enter your password to confirm.");
+      return;
+    }
+    setTwoFASaving(true);
+    setTwoFAError("");
+    const success = await setTwoFactorEnabled(twoFAPassword, !twoFAEnabled);
+    setTwoFASaving(false);
+    if (success) {
+      setTwoFAPromptOpen(false);
+      setTwoFAPassword("");
+    } else {
+      setTwoFAError(useAppStore.getState().authError || "Incorrect password");
+    }
+  };
 
   const handleChangePassword = () => {
     setPasswordError("");
@@ -581,26 +611,59 @@ function SecuritySettings() {
           <div>
             <h4 className="text-sm font-semibold text-white">Two-Factor Authentication</h4>
             <p className="text-xs text-muted mt-1">
-              Add an extra layer of security to your account.
+              We&apos;ll email you a 6-digit code on every sign-in.
             </p>
           </div>
           <button
-            onClick={() => setTwoFA((v) => !v)}
+            onClick={handleToggleTwoFA}
             className={`relative inline-flex h-6 w-11 items-center rounded-full transition-glass ${
-              twoFA ? "bg-blue-500/40" : "bg-white/10"
+              twoFAEnabled ? "bg-blue-500/40" : "bg-white/10"
             }`}
           >
             <span
               className={`inline-block h-4 w-4 transform rounded-full transition-glass ${
-                twoFA ? "translate-x-6 bg-blue-400" : "translate-x-1 bg-muted/60"
+                twoFAEnabled ? "translate-x-6 bg-blue-400" : "translate-x-1 bg-muted/60"
               }`}
             />
           </button>
         </div>
-        {twoFA && (
+        {twoFAEnabled && (
           <p className="mt-3 text-xs text-emerald-400">
-            Two-factor authentication is enabled. You will be prompted for a code on sign-in.
+            Two-factor authentication is enabled. You&apos;ll be asked for an emailed code on sign-in.
           </p>
+        )}
+
+        {twoFAPromptOpen && (
+          <div className="mt-4 pt-4 border-t border-border/50">
+            <label className="block text-xs font-medium text-muted mb-1.5">
+              Confirm your password to {twoFAEnabled ? "disable" : "enable"} two-factor authentication
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="password"
+                value={twoFAPassword}
+                onChange={(e) => { setTwoFAPassword(e.target.value); setTwoFAError(""); }}
+                onKeyDown={(e) => e.key === "Enter" && confirmToggleTwoFA()}
+                className="flex-1 rounded-lg border border-border bg-white/[0.03] px-3 py-2 text-sm text-white placeholder-muted/50 focus:border-blue-500/50 focus:outline-none transition-glass"
+                placeholder="Current password"
+                autoFocus
+              />
+              <button
+                onClick={confirmToggleTwoFA}
+                disabled={twoFASaving}
+                className="px-4 py-2 rounded-lg bg-blue-500/15 text-blue-400 text-sm font-medium hover:bg-blue-500/25 transition-glass disabled:opacity-60"
+              >
+                {twoFASaving ? "Saving…" : "Confirm"}
+              </button>
+              <button
+                onClick={() => { setTwoFAPromptOpen(false); setTwoFAError(""); }}
+                className="px-3 py-2 rounded-lg text-sm text-muted hover:text-white hover:bg-white/[0.06] transition-glass"
+              >
+                Cancel
+              </button>
+            </div>
+            {twoFAError && <p className="mt-2 text-xs text-red-400">{twoFAError}</p>}
+          </div>
         )}
       </div>
     </div>

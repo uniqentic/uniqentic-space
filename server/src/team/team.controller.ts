@@ -12,6 +12,7 @@ import { OrgMemberGuard } from '../common/guards/org-member.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { OrgId } from '../common/decorators/org-id.decorator';
 import { TeamService } from './team.service';
+import { UpdateRoleDto } from './dto/update-role.dto';
 
 @Controller('team')
 @UseGuards(JwtAuthGuard, OrgMemberGuard)
@@ -32,10 +33,10 @@ export class TeamController {
   async updateRole(
     @OrgId() orgId: string,
     @Param('id') memberId: string,
-    @Body() body: { role: string },
+    @Body() body: UpdateRoleDto,
     @CurrentUser() user: any,
   ) {
-    return this.teamService.updateRole(orgId, memberId, body.role as any, user.id);
+    return this.teamService.updateRole(orgId, memberId, body.role, user.id);
   }
 
   @Delete('members/:id')

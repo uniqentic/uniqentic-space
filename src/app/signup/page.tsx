@@ -1,14 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { Mail, Lock, Eye, EyeOff, ArrowRight, User, Building2 } from "lucide-react";
 import { useAppStore } from "@/lib/store";
+import OtpVerification from "@/components/auth/OtpVerification";
 
 export default function SignupPage() {
   const router = useRouter();
-  const { signup, authError } = useAppStore();
+  const { signup, authError, pendingOtp, verifyOtp, resendOtp, cancelOtp, isAuthenticated, authLoading } = useAppStore();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [orgName, setOrgName] = useState("");
@@ -16,6 +17,10 @@ export default function SignupPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (isAuthenticated) router.push("/");
+  }, [isAuthenticated, router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -35,9 +40,7 @@ export default function SignupPage() {
     setLoading(true);
     try {
       const success = await signup(name, email, password, orgName);
-      if (success) {
-        router.push("/");
-      } else {
+      if (!success) {
         setError(useAppStore.getState().authError || "Signup failed. Please try again.");
       }
     } catch (e: any) {
@@ -45,6 +48,37 @@ export default function SignupPage() {
     }
     setLoading(false);
   };
+
+  if (pendingOtp?.purpose === "signup") {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-bg relative overflow-hidden">
+        <div className="glow-blue" style={{ top: "-50px", right: "15%" }} />
+        <div className="glow-violet" style={{ bottom: "-50px", left: "15%" }} />
+        <motion.div
+          initial={{ opacity: 0, y: 20, scale: 0.98 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+          className="w-full max-w-md mx-4"
+        >
+          <div className="text-center mb-8">
+            <div className="w-14 h-14 rounded-2xl brand-gradient flex items-center justify-center mx-auto mb-4 shadow-lg shadow-blue-500/20">
+              <Mail size={28} className="text-white" />
+            </div>
+            <h1 className="text-2xl font-semibold text-white">Uniqentic Space</h1>
+          </div>
+          <OtpVerification
+            email={pendingOtp.email}
+            title="Verify your email"
+            loading={authLoading}
+            error={authError}
+            onVerify={verifyOtp}
+            onResend={resendOtp}
+            onBack={cancelOtp}
+          />
+        </motion.div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-bg relative overflow-hidden">

@@ -1,6 +1,13 @@
 # ─── Frontend ────────────────────────────────────────────────────────
 FROM node:20-alpine AS frontend-build
 WORKDIR /app
+# NEXT_PUBLIC_* vars are inlined into the client bundle at build time, so
+# they must be passed as build ARGs (docker compose `build.args`), not
+# runtime `environment:` — a runtime-only value would never reach the bundle.
+ARG NEXT_PUBLIC_API_URL
+ARG NEXT_PUBLIC_WS_URL
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+ENV NEXT_PUBLIC_WS_URL=$NEXT_PUBLIC_WS_URL
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .

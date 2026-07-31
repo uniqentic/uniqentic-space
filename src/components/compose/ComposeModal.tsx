@@ -1,17 +1,18 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   X,
   Paperclip,
   Send,
   ChevronDown,
+  Save,
 } from "lucide-react";
 import { useAppStore } from "@/lib/store";
 
 export default function ComposeModal() {
-  const { composeOpen, composeDraft, setComposeOpen, setComposeDraft, mailboxes, sendEmail } = useAppStore();
+  const { composeOpen, composeDraft, setComposeOpen, setComposeDraft, mailboxes, sendEmail, saveDraft } = useAppStore();
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [cc, setCc] = useState("");
@@ -20,9 +21,12 @@ export default function ComposeModal() {
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [attachments, setAttachments] = useState<File[]>([]);
+  const [draftId, setDraftId] = useState<string | undefined>(undefined);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Update `from` when mailboxes load (after initial mount)
   useEffect(() => {
@@ -31,10 +35,14 @@ export default function ComposeModal() {
     }
   }, [mailboxes, from]);
 
-  // Reset form when modal opens — use composeDraft for pre-fill if available
+  // Reset form when the modal transitions from closed to open — use
+  // composeDraft for pre-fill if available. This must NOT depend on
+  // `mailboxes`: re-running on every mailboxes update (e.g. after
+  // createMailbox/deleteMailbox elsewhere in the app) would wipe out
+  // whatever the user had already typed or attached while composing.
   useEffect(() => {
     if (composeOpen) {
-      setFrom(mailboxes[0]?.id || "");
+      setFrom(composeDraft?.mailboxId || mailboxes[0]?.id || "");
       setTo(composeDraft?.to ?? "");
       setCc(composeDraft?.cc ?? "");
       setBcc("");
@@ -42,13 +50,16 @@ export default function ComposeModal() {
       setSubject(composeDraft?.subject ?? "");
       setBody(composeDraft?.body ?? "");
       setSending(false);
+      setSavingDraft(false);
       setError("");
       setSuccess("");
       setAttachments([]);
+      setDraftId(composeDraft?.draftId);
       // Clear draft after it has been consumed
       setComposeDraft(null);
     }
-  }, [composeOpen, mailboxes]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [composeOpen]);
 
   const hasContent = to.trim() || cc.trim() || bcc.trim() || subject.trim() || body.trim() || attachments.length > 0;
 
@@ -123,6 +134,7 @@ export default function ComposeModal() {
         bcc: bccArr,
         subject,
         body,
+        draftId,
         attachments: attachmentPayloads,
       });
 
@@ -139,10 +151,78 @@ export default function ComposeModal() {
     }
   };
 
+  const handleSaveDraft = async () => {
+    if (!from) {
+      setError("Please select a sender address.");
+      return;
+    }
+
+    setSavingDraft(true);
+    setError("");
+    setSuccess("");
+
+    try {
+      const toArr = to.split(",").map((s) => s.trim()).filter(Boolean);
+      const ccArr = cc ? cc.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+      const bccArr = bcc ? bcc.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+
+      const attachmentPayloads = attachments.length > 0
+        ? await Promise.all(
+            attachments.map(
+              (file) =>
+                new Promise<{ filename: string; content: string; contentType: string }>(
+                  (resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      const dataUrl = reader.result as string;
+                      const base64 = dataUrl.split(",")[1];
+                      resolve({
+                        filename: file.name,
+                        content: base64,
+                        contentType: file.type || "application/octet-stream",
+                      });
+                    };
+                    reader.onerror = reject;
+                    reader.readAsDataURL(file);
+                  },
+                ),
+            ),
+          )
+        : undefined;
+
+      const savedId = await saveDraft({
+        draftId,
+        mailboxId: from,
+        to: toArr,
+        cc: ccArr,
+        bcc: bccArr,
+        subject,
+        body,
+        attachments: attachmentPayloads,
+      });
+
+      if (savedId) {
+        setDraftId(savedId);
+        setSuccess("Draft saved.");
+        setTimeout(() => setComposeOpen(false), 800);
+      } else {
+        setError("Failed to save draft. Please try again.");
+      }
+    } finally {
+      setSavingDraft(false);
+    }
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
-    if (files) {
+    // eslint-disable-next-line no-console
+    console.log("[compose] file input change fired, files:", files?.length ?? 0, files ? Array.from(files).map((f) => f.name) : []);
+    if (files && files.length > 0) {
       setAttachments((prev) => [...prev, ...Array.from(files)]);
+      setSuccess(`Attached: ${Array.from(files).map((f) => f.name).join(", ")}`);
+      setTimeout(() => setSuccess((s) => (s.startsWith("Attached:") ? "" : s)), 3000);
+    } else {
+      console.warn("[compose] file input change fired but files list is empty");
     }
     // Reset the input so the same file can be re-selected
     e.target.value = "";
@@ -312,20 +392,31 @@ export default function ComposeModal() {
             {/* Footer */}
             <div className="flex items-center justify-between px-5 py-3 border-t border-border/30">
               <div className="flex items-center gap-1">
-                <label
-                  className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass cursor-pointer relative overflow-hidden"
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass"
                   title="Attach files"
                 >
                   <Paperclip size={16} />
-                  <input
-                    type="file"
-                    multiple
-                    onChange={handleFileChange}
-                    className="absolute inset-0 opacity-0 cursor-pointer"
-                  />
-                </label>
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
               </div>
               <div className="flex items-center gap-3">
+                <button
+                  onClick={handleSaveDraft}
+                  disabled={sending || savingDraft || !from || !hasContent}
+                  className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium text-muted hover:text-white hover:bg-white/[0.06] disabled:opacity-50 transition-glass"
+                >
+                  <Save size={14} />
+                  {savingDraft ? "Saving…" : "Save Draft"}
+                </button>
                 <button
                   onClick={handleSend}
                   disabled={sending || !to.trim() || !subject.trim() || !from}

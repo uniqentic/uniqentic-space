@@ -48,6 +48,7 @@ model User {
   sessions     Session[]
   apiKeys      ApiKey[]
   auditLogs    AuditLog[]    @relation("ActorAudit")
+  otpCodes     OtpCode[]
 
   @@index([orgId])
   @@map("users")
@@ -58,6 +59,29 @@ enum UserRole {
   ADMIN
   MEMBER
   VIEWER
+}
+
+// ─── OTP Codes (signup verification + email-based 2FA) ────────────────
+
+model OtpCode {
+  id         String    @id @default(uuid())
+  userId     String
+  codeHash   String    // bcrypt hash of the 6-digit code — never store it raw
+  purpose    OtpPurpose
+  attempts   Int       @default(0)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@map("otp_codes")
+}
+
+enum OtpPurpose {
+  SIGNUP_VERIFICATION
+  LOGIN_2FA
 }
 
 // ─── Sessions ────────────────────────────────────────────────────────

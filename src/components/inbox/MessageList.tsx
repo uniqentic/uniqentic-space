@@ -277,6 +277,7 @@ export default function MessageList() {
     setActiveThread,
     toggleStar,
     setComposeOpen,
+    setComposeDraft,
     markMessage,
     moveMessage,
     deleteMessage,
@@ -373,6 +374,26 @@ export default function MessageList() {
     setRefreshing(true);
     await refreshMessages();
     setRefreshing(false);
+  };
+
+  // Clicking a draft reopens it in the compose modal for editing instead of
+  // showing it in the read-only thread view.
+  const handleThreadClick = (threadId: string) => {
+    const thread = threads.find((t) => t.id === threadId);
+    if (thread?.isDraft) {
+      const msg = thread.messages[0];
+      setComposeDraft({
+        draftId: msg.id,
+        mailboxId: msg.mailboxId,
+        to: msg.to.map((t) => t.email).join(", "),
+        cc: msg.cc?.map((c) => c.email).join(", "),
+        subject: msg.subject === "(No subject)" ? "" : msg.subject,
+        body: msg.body,
+      });
+      setComposeOpen(true);
+      return;
+    }
+    setActiveThread(threadId);
   };
 
   const mailboxColorFor = (mailboxId: string) =>
@@ -538,7 +559,7 @@ export default function MessageList() {
                   mailboxColor={mailboxColorFor(thread.mailboxId)}
                   onSelect={toggleSelect}
                   onToggleStar={toggleStar}
-                  onClick={setActiveThread}
+                  onClick={handleThreadClick}
                 />
               ))}
             </AnimatePresence>

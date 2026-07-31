@@ -11,6 +11,7 @@ import { Prisma } from '@prisma/client';
 import { Queue, Worker } from 'bullmq';
 import * as nodemailer from 'nodemailer';
 import * as crypto from 'crypto';
+import { decryptSecret, encryptBody, decryptBody } from '../common/config/credential-crypto';
 
 export interface SendMessageData {
   mailboxId: string;
@@ -22,9 +23,24 @@ export interface SendMessageData {
   inReplyTo?: string;  // Original message's Message-ID header for threading
   threadId?: string;   // Thread ID to link the sent copy to its thread
   references?: string; // References header for threading (space-separated message-ids)
+  draftId?: string;    // If sending from a saved draft, delete it once sent
   attachments?: Array<{
     filename: string;
     content: string; // base64
+    contentType: string;
+  }>;
+}
+
+export interface SaveDraftData {
+  mailboxId: string;
+  to?: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject?: string;
+  body?: string;
+  attachments?: Array<{
+    filename: string;
+    content: string;
     contentType: string;
   }>;
 }
@@ -47,7 +63,8 @@ export class MessagesService implements OnModuleDestroy {
     this.emailWorker = new Worker(
       'email-send',
       async (job) => {
-        const { mailboxId, from, to, cc, bcc, subject, body, attachments, inReplyTo, references } = job.data;        this.logger.log(`Processing send job for mailbox ${mailboxId}`);
+        const { mailboxId, from, to, cc, bcc, subject, body, attachments, inReplyTo, references, msgid } = job.data;
+        this.logger.log(`Processing send job for mailbox ${mailboxId}`);
 
         const mailbox = await this.prisma.mailbox.findUnique({ where: { id: mailboxId } });
         if (!mailbox) {
@@ -55,7 +72,7 @@ export class MessagesService implements OnModuleDestroy {
         }
 
         const password = mailbox.credentialRef
-          ? this.decryptCredential(mailbox.credentialRef)
+          ? decryptSecret(mailbox.credentialRef)
           : '';
 
         const transporter = nodemailer.createTransport({
@@ -81,6 +98,9 @@ export class MessagesService implements OnModuleDestroy {
           subject,
           html: htmlBody,
           text: body,
+          // Pin the outgoing Message-ID to the one we stored for the Sent-folder
+          // copy, so a reply's In-Reply-To/References can be matched back to it.
+          messageId: msgid ? `<${msgid}>` : undefined,
           inReplyTo: inReplyTo || undefined,
           references: references || undefined,
           attachments: attachments?.map((att: any) => ({
@@ -207,7 +227,7 @@ export class MessagesService implements OnModuleDestroy {
     // Decrypt body if stored as encrypted reference
     let body: string | null = null;
     if (message.bodyRef) {
-      body = this.retrieveBody(message.bodyRef);
+      body = decryptBody(message.bodyRef);
     }
 
     return {
@@ -305,6 +325,7 @@ export class MessagesService implements OnModuleDestroy {
         inReplyTo: data.inReplyTo,
         references: data.references,
         attachments: data.attachments ?? [],
+        msgid,
       },
       {
         attempts: 3,
@@ -320,19 +341,21 @@ export class MessagesService implements OnModuleDestroy {
       .replace(/\r\n/g, '<br>')
       .replace(/\n/g, '<br>');
 
-    // Store a copy in the Sent folder with the generated msgid
+    // Store a copy in the Sent folder with the generated msgid.
+    // A brand-new message (no threadId supplied) becomes the root of its own
+    // thread — using its own msgid — so a later reply has something to link to.
     await this.prisma.message.create({
       data: {
         mailboxId: data.mailboxId,
         folder: 'Sent',
-        threadId: data.threadId || undefined,
+        threadId: data.threadId || msgid,
         fromEmail: mailbox.email,
         fromName: mailbox.displayName,
         toRecipients: JSON.stringify(data.to),
         ccRecipients: data.cc ? JSON.stringify(data.cc) : null,
         subject: data.subject,
         snippet: data.body.replace(/\s+/g, ' ').trim().substring(0, 300),
-        bodyRef: this.storeBody(displayBody),
+        bodyRef: encryptBody(displayBody),
         isDraft: false,
         isRead: true,
         hasAttachments: (data.attachments?.length ?? 0) > 0,
@@ -340,7 +363,75 @@ export class MessagesService implements OnModuleDestroy {
       },
     });
 
+    // If this send originated from a saved draft, remove the draft now that
+    // it's been sent — scoped to the org so a foreign draftId can't delete
+    // another org's message.
+    if (data.draftId) {
+      await this.prisma.message.deleteMany({
+        where: { id: data.draftId, isDraft: true, mailbox: { orgId } },
+      });
+    }
+
     return { jobId: job.id, status: 'queued' };
+  }
+
+  /**
+   * Save a new draft in the Drafts folder.
+   */
+  async saveDraft(orgId: string, data: SaveDraftData) {
+    const mailbox = await this.prisma.mailbox.findFirst({
+      where: { id: data.mailboxId, orgId },
+    });
+    if (!mailbox) {
+      throw new ForbiddenException('Mailbox does not belong to this organization');
+    }
+
+    return this.prisma.message.create({
+      data: {
+        mailboxId: data.mailboxId,
+        folder: 'Drafts',
+        fromEmail: mailbox.email,
+        fromName: mailbox.displayName,
+        toRecipients: JSON.stringify(data.to ?? []),
+        ccRecipients: data.cc ? JSON.stringify(data.cc) : null,
+        subject: data.subject ?? '',
+        snippet: (data.body ?? '').replace(/\s+/g, ' ').trim().substring(0, 300),
+        bodyRef: encryptBody(data.body ?? ''),
+        isDraft: true,
+        isRead: true,
+        hasAttachments: (data.attachments?.length ?? 0) > 0,
+      },
+      select: { id: true },
+    });
+  }
+
+  /**
+   * Update an existing draft in place.
+   */
+  async updateDraft(orgId: string, id: string, data: SaveDraftData) {
+    const existing = await this.prisma.message.findFirst({
+      where: { id, mailbox: { orgId } },
+    });
+    if (!existing) {
+      throw new NotFoundException(`Draft "${id}" not found`);
+    }
+    if (!existing.isDraft) {
+      throw new BadRequestException('Message is not a draft');
+    }
+
+    return this.prisma.message.update({
+      where: { id },
+      data: {
+        mailboxId: data.mailboxId,
+        toRecipients: JSON.stringify(data.to ?? []),
+        ccRecipients: data.cc ? JSON.stringify(data.cc) : null,
+        subject: data.subject ?? '',
+        snippet: (data.body ?? '').replace(/\s+/g, ' ').trim().substring(0, 300),
+        bodyRef: encryptBody(data.body ?? ''),
+        hasAttachments: (data.attachments?.length ?? 0) > 0,
+      },
+      select: { id: true },
+    });
   }
 
   /**
@@ -413,6 +504,27 @@ export class MessagesService implements OnModuleDestroy {
   }
 
   /**
+   * Set the labels on every message in a thread (scoped to the org via the
+   * owning mailbox). Replaces the label set rather than merging it.
+   */
+  async updateLabels(orgId: string, threadId: string, labels: string[]) {
+    const messages = await this.prisma.message.findMany({
+      where: { threadId, mailbox: { orgId } },
+      select: { id: true },
+    });
+    if (messages.length === 0) {
+      throw new NotFoundException(`Thread "${threadId}" not found`);
+    }
+
+    await this.prisma.message.updateMany({
+      where: { id: { in: messages.map((m) => m.id) } },
+      data: { labels },
+    });
+
+    return { threadId, labels };
+  }
+
+  /**
    * Delete a message.
    */
   async remove(orgId: string, id: string) {
@@ -449,65 +561,4 @@ export class MessagesService implements OnModuleDestroy {
     return messages;
   }
 
-  // ── Private helpers ──────────────────────────────────────────────
-
-  /**
-   * Store body content and return a reference key.
-   * In production this would write to S3/blob storage.
-   * For now, we use an encrypted inline reference.
-   */
-  private storeBody(body: string): string {
-    const algorithm = 'aes-256-gcm';
-    const key = Buffer.from(
-      process.env.CREDENTIAL_ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-      'hex',
-    );
-    const iv = crypto.randomBytes(16);
-    const cipher = crypto.createCipheriv(algorithm, key, iv);
-    let encrypted = cipher.update(body, 'utf8', 'hex');
-    encrypted += cipher.final('hex');
-    const authTag = cipher.getAuthTag().toString('hex');
-    return `body:${iv.toString('hex')}:${authTag}:${encrypted}`;
-  }
-
-  /**
-   * Retrieve body content from a stored reference.
-   */
-  private retrieveBody(bodyRef: string): string {
-    if (!bodyRef.startsWith('body:')) {
-      return bodyRef; // Plaintext fallback
-    }
-    const algorithm = 'aes-256-gcm';
-    const key = Buffer.from(
-      process.env.CREDENTIAL_ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-      'hex',
-    );
-    const [, ivHex, authTagHex, ciphertext] = bodyRef.split(':');
-    const iv = Buffer.from(ivHex, 'hex');
-    const authTag = Buffer.from(authTagHex, 'hex');
-    const decipher = crypto.createDecipheriv(algorithm, key, iv);
-    decipher.setAuthTag(authTag);
-    let decrypted = decipher.update(ciphertext, 'hex', 'utf8');
-    decrypted += decipher.final('utf8');
-    return decrypted;
-  }
-
-  /**
-   * Decrypt a credential reference (same algorithm as MailboxesService).
-   */
-  private decryptCredential(encryptedRef: string): string {
-    const algorithm = 'aes-256-gcm';
-    const key = Buffer.from(
-      process.env.CREDENTIAL_ENCRYPTION_KEY ?? process.env.ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-      'hex',
-    );
-    const [ivHex, authTagHex, ciphertext] = encryptedRef.split(':');
-    const iv = Buffer.from(ivHex, 'hex');
-    const authTag = Buffer.from(authTagHex, 'hex');
-    const decipher = crypto.createDecipheriv(algorithm, key, iv);
-    decipher.setAuthTag(authTag);
-    let decrypted = decipher.update(ciphertext, 'hex', 'utf8');
-    decrypted += decipher.final('utf8');
-    return decrypted;
-  }
 }

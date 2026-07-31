@@ -12,6 +12,11 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { OrgMemberGuard } from '../common/guards/org-member.guard';
 import { OrgId } from '../common/decorators/org-id.decorator';
 import { MessagesService } from './messages.service';
+import { SendMessageDto } from './dto/send-message.dto';
+import { MoveMessageDto } from './dto/move-message.dto';
+import { MarkMessageDto } from './dto/mark-message.dto';
+import { SaveDraftDto } from './dto/save-draft.dto';
+import { UpdateLabelsDto } from './dto/update-labels.dto';
 
 @Controller('')
 @UseGuards(JwtAuthGuard, OrgMemberGuard)
@@ -69,25 +74,44 @@ export class MessagesController {
   @Post('messages/send')
   async send(
     @OrgId() orgId: string,
-    @Body()
-    body: {
-      mailboxId: string;
-      to: string[];
-      cc?: string[];
-      bcc?: string[];
-      subject: string;
-      body: string;
-      inReplyTo?: string;
-      threadId?: string;
-      references?: string;
-      attachments?: Array<{
-        filename: string;
-        content: string;
-        contentType: string;
-      }>;
-    },
+    @Body() body: SendMessageDto,
   ) {
     return this.messagesService.send(orgId, body);
+  }
+
+  /**
+   * Save a new draft.
+   */
+  @Post('messages/draft')
+  async saveDraft(
+    @OrgId() orgId: string,
+    @Body() body: SaveDraftDto,
+  ) {
+    return this.messagesService.saveDraft(orgId, body);
+  }
+
+  /**
+   * Update an existing draft.
+   */
+  @Post('messages/draft/:id')
+  async updateDraft(
+    @OrgId() orgId: string,
+    @Param('id') id: string,
+    @Body() body: SaveDraftDto,
+  ) {
+    return this.messagesService.updateDraft(orgId, id, body);
+  }
+
+  /**
+   * Set the labels on a thread (applied to every message in it).
+   */
+  @Post('messages/thread/:threadId/labels')
+  async updateLabels(
+    @OrgId() orgId: string,
+    @Param('threadId') threadId: string,
+    @Body() body: UpdateLabelsDto,
+  ) {
+    return this.messagesService.updateLabels(orgId, threadId, body.labels);
   }
 
   /**
@@ -97,7 +121,7 @@ export class MessagesController {
   async move(
     @OrgId() orgId: string,
     @Param('id') id: string,
-    @Body() body: { targetFolder: string },
+    @Body() body: MoveMessageDto,
   ) {
     return this.messagesService.move(orgId, id, body.targetFolder);
   }
@@ -109,7 +133,7 @@ export class MessagesController {
   async mark(
     @OrgId() orgId: string,
     @Param('id') id: string,
-    @Body() body: { isRead: boolean },
+    @Body() body: MarkMessageDto,
   ) {
     return this.messagesService.mark(orgId, id, body.isRead);
   }

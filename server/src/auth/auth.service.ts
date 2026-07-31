@@ -8,8 +8,11 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../common/prisma/prisma.service';
 import * as bcrypt from 'bcryptjs';
-import { UserRole, InvStatus } from '@prisma/client';
+import { UserRole, InvStatus, OtpPurpose } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
+import { OtpService } from './otp.service';
+
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 @Injectable()
 export class AuthService {
@@ -18,9 +21,12 @@ export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
+    private readonly otpService: OtpService,
   ) {}
 
   // ── Signup ────────────────────────────────────────────────────────
+  // Signup no longer issues a session directly — it creates the account
+  // (unverified) and emails an OTP. verifySignupOtp() completes the flow.
 
   async signup(name: string, email: string, password: string, orgName: string) {
     // Check if user already exists
@@ -68,26 +74,65 @@ export class AuthService {
       return { organization, user };
     });
 
-    // Generate JWT token
-    const accessToken = this.generateToken(
+    const { otpId } = await this.otpService.createAndSend(
       result.user.id,
       result.user.email,
-      result.user.orgId,
-      result.user.role,
+      OtpPurpose.SIGNUP_VERIFICATION,
     );
 
-    this.logger.log(`User signed up: ${email} (org: ${result.organization.name})`);
+    this.logger.log(`User signed up (pending verification): ${email} (org: ${result.organization.name})`);
 
     return {
-      accessToken,
-      user: result.user,
+      otpId,
+      email: result.user.email,
+      message: 'A verification code has been sent to your email address.',
     };
   }
 
+  /** Completes signup: verifies the emailed OTP, marks the account verified, and issues a session. */
+  async verifySignupOtp(otpId: string, code: string) {
+    const { userId } = await this.otpService.verify(otpId, code, OtpPurpose.SIGNUP_VERIFICATION);
+
+    const user = await this.prisma.user.update({
+      where: { id: userId },
+      data: { emailVerified: true, lastActiveAt: new Date() },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        orgId: true,
+        avatarUrl: true,
+        emailVerified: true,
+        twoFaEnabled: true,
+        createdAt: true,
+      },
+    });
+
+    const accessToken = await this.createSession(user.id, user.email, user.orgId, user.role);
+
+    this.logger.log(`Email verified, signup complete: ${user.email}`);
+
+    return { accessToken, user };
+  }
+
   // ── Login ─────────────────────────────────────────────────────────
+  // If the account has 2FA enabled, login stops short of issuing a session
+  // and instead emails an OTP; verifyLoginOtp() completes the sign-in.
 
   async login(email: string, password: string) {
     const user = await this.validateUser(email, password);
+
+    if (user.twoFaEnabled) {
+      const { otpId } = await this.otpService.createAndSend(user.id, user.email, OtpPurpose.LOGIN_2FA);
+      this.logger.log(`2FA code sent for login: ${email}`);
+      return {
+        requiresOtp: true,
+        otpId,
+        email: user.email,
+        message: 'Enter the code sent to your email to finish signing in.',
+      };
+    }
 
     // Update last active timestamp
     await this.prisma.user.update({
@@ -95,16 +140,7 @@ export class AuthService {
       data: { lastActiveAt: new Date() },
     });
 
-    const accessToken = this.generateToken(user.id, user.email, user.orgId, user.role);
-
-    // Create a session record
-    await this.prisma.session.create({
-      data: {
-        userId: user.id,
-        token: accessToken,
-        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
-      },
-    });
+    const accessToken = await this.createSession(user.id, user.email, user.orgId, user.role);
 
     this.logger.log(`User logged in: ${email}`);
 
@@ -122,6 +158,74 @@ export class AuthService {
         createdAt: user.createdAt,
       },
     };
+  }
+
+  /** Completes a 2FA-gated login: verifies the emailed OTP and issues a session. */
+  async verifyLoginOtp(otpId: string, code: string) {
+    const { userId } = await this.otpService.verify(otpId, code, OtpPurpose.LOGIN_2FA);
+
+    const user = await this.prisma.user.update({
+      where: { id: userId },
+      data: { lastActiveAt: new Date() },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        orgId: true,
+        avatarUrl: true,
+        emailVerified: true,
+        twoFaEnabled: true,
+        createdAt: true,
+      },
+    });
+
+    const accessToken = await this.createSession(user.id, user.email, user.orgId, user.role);
+
+    this.logger.log(`2FA login completed: ${user.email}`);
+
+    return { accessToken, user };
+  }
+
+  /** Resends an OTP for either signup verification or 2FA login. */
+  async resendOtp(otpId: string) {
+    return this.otpService.resend(otpId);
+  }
+
+  /** Enable/disable email-based 2FA for the current user — requires the current password. */
+  async setTwoFactorEnabled(userId: string, password: string, enabled: boolean) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user || !user.passwordHash) {
+      throw new UnauthorizedException('Unable to verify your password');
+    }
+    const passwordValid = await bcrypt.compare(password, user.passwordHash);
+    if (!passwordValid) {
+      throw new UnauthorizedException('Incorrect password');
+    }
+
+    const updated = await this.prisma.user.update({
+      where: { id: userId },
+      data: { twoFaEnabled: enabled },
+      select: { id: true, twoFaEnabled: true },
+    });
+
+    this.logger.log(`2FA ${enabled ? 'enabled' : 'disabled'} for user ${userId}`);
+
+    return updated;
+  }
+
+  // ── Session helper ───────────────────────────────────────────────
+
+  private async createSession(userId: string, email: string, orgId: string, role: UserRole): Promise<string> {
+    const accessToken = this.generateToken(userId, email, orgId, role);
+    await this.prisma.session.create({
+      data: {
+        userId,
+        token: accessToken,
+        expiresAt: new Date(Date.now() + SESSION_TTL_MS),
+      },
+    });
+    return accessToken;
   }
 
   // ── Validate User ─────────────────────────────────────────────────

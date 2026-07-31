@@ -12,6 +12,9 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { OrgMemberGuard } from '../common/guards/org-member.guard';
 import { OrgId } from '../common/decorators/org-id.decorator';
 import { MailboxesService } from './mailboxes.service';
+import { CreateMailboxDto } from './dto/create-mailbox.dto';
+import { UpdateMailboxDto } from './dto/update-mailbox.dto';
+import { BulkImportDto } from './dto/bulk-import.dto';
 
 @Controller('mailboxes')
 @UseGuards(JwtAuthGuard, OrgMemberGuard)
@@ -21,7 +24,7 @@ export class MailboxesController {
   @Post()
   async create(
     @OrgId() orgId: string,
-    @Body() body: any,
+    @Body() body: CreateMailboxDto,
   ) {
     return this.mailboxesService.create(orgId, body);
   }
@@ -34,7 +37,7 @@ export class MailboxesController {
   @Post('bulk-import')
   async bulkImport(
     @OrgId() orgId: string,
-    @Body() body: { rows: any[] },
+    @Body() body: BulkImportDto,
   ) {
     return this.mailboxesService.bulkImport(orgId, body.rows ?? []);
   }
@@ -51,7 +54,7 @@ export class MailboxesController {
   async update(
     @OrgId() orgId: string,
     @Param('id') id: string,
-    @Body() body: any,
+    @Body() body: UpdateMailboxDto,
   ) {
     return this.mailboxesService.update(orgId, id, body);
   }
@@ -65,12 +68,12 @@ export class MailboxesController {
   }
 
   @Post(':id/test')
-  async testConnection(@Param('id') id: string) {
-    return this.mailboxesService.testConnection(id);
+  async testConnection(@OrgId() orgId: string, @Param('id') id: string) {
+    return this.mailboxesService.testConnection(orgId, id);
   }
 
   @Get(':id/health')
-  async getHealth(@Param('id') id: string) {
-    return this.mailboxesService.getHealth(id);
+  async getHealth(@OrgId() orgId: string, @Param('id') id: string) {
+    return this.mailboxesService.getHealth(orgId, id);
   }
 }

@@ -52,21 +52,53 @@ class ApiClient {
 
   // ─── Auth ──────────────────────────────────────────────────
   async login(email: string, password: string) {
-    const data = await this.request<{ accessToken: string; user: any }>('/v1/auth/login', {
+    // Either { accessToken, user } (2FA off) or { requiresOtp: true, otpId, email } (2FA on).
+    const data = await this.request<{ accessToken?: string; user?: any; requiresOtp?: boolean; otpId?: string; email?: string }>('/v1/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
+    });
+    if (data.accessToken) this.setToken(data.accessToken);
+    return data;
+  }
+
+  async signup(name: string, email: string, password: string, orgName: string) {
+    // Signup no longer logs in directly — it returns an otpId to verify.
+    return this.request<{ otpId: string; email: string; message: string }>('/v1/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify({ name, email, password, orgName }),
+    });
+  }
+
+  async verifySignupOtp(otpId: string, code: string) {
+    const data = await this.request<{ accessToken: string; user: any }>('/v1/auth/verify-signup-otp', {
+      method: 'POST',
+      body: JSON.stringify({ otpId, code }),
     });
     this.setToken(data.accessToken);
     return data;
   }
 
-  async signup(name: string, email: string, password: string, orgName: string) {
-    const data = await this.request<{ accessToken: string; user: any }>('/v1/auth/signup', {
+  async verifyLoginOtp(otpId: string, code: string) {
+    const data = await this.request<{ accessToken: string; user: any }>('/v1/auth/verify-login-otp', {
       method: 'POST',
-      body: JSON.stringify({ name, email, password, orgName }),
+      body: JSON.stringify({ otpId, code }),
     });
     this.setToken(data.accessToken);
     return data;
+  }
+
+  async resendOtp(otpId: string) {
+    return this.request<{ otpId: string }>('/v1/auth/resend-otp', {
+      method: 'POST',
+      body: JSON.stringify({ otpId }),
+    });
+  }
+
+  async setTwoFactorEnabled(password: string, enabled: boolean) {
+    return this.request<{ id: string; twoFaEnabled: boolean }>('/v1/auth/2fa', {
+      method: 'POST',
+      body: JSON.stringify({ password, enabled }),
+    });
   }
 
   async getProfile() {
@@ -135,6 +167,27 @@ class ApiClient {
     return this.request('/v1/messages/send', {
       method: 'POST',
       body: JSON.stringify(data),
+    });
+  }
+
+  async saveDraft(data: any) {
+    return this.request<{ id: string }>('/v1/messages/draft', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async updateDraft(id: string, data: any) {
+    return this.request<{ id: string }>(`/v1/messages/draft/${id}`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async updateLabels(threadId: string, labels: string[]) {
+    return this.request(`/v1/messages/thread/${threadId}/labels`, {
+      method: 'POST',
+      body: JSON.stringify({ labels }),
     });
   }
 

@@ -9,8 +9,11 @@ import {
   AlertTriangle,
   Check,
   Key,
+  Globe,
 } from "lucide-react";
 import { useAppStore } from "@/lib/store";
+
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
 
 const scopeColors: Record<string, string> = {
   read: "bg-blue-500/15 text-blue-300 border-blue-500/20",
@@ -74,6 +77,31 @@ export default function ApiKeySettings() {
           <Plus size={16} />
           Generate New Key
         </button>
+      </div>
+
+      {/* API base URL + usage */}
+      <div className="glass-subtle glass-edge rounded-2xl p-4 mb-6">
+        <div className="flex items-center gap-2 mb-2">
+          <Globe size={14} className="text-blue-400" />
+          <span className="text-xs font-semibold text-white">API Base URL</span>
+        </div>
+        <div className="flex items-center gap-2 bg-white/[0.04] rounded-lg px-3 py-2">
+          <code className="flex-1 text-xs text-white font-mono">{API_BASE_URL}</code>
+          <button
+            onClick={() => handleCopy(API_BASE_URL)}
+            className="p-1.5 rounded-md text-muted hover:text-white hover:bg-white/[0.06] transition-glass shrink-0"
+            title="Copy base URL"
+          >
+            <Copy size={12} />
+          </button>
+        </div>
+        <p className="text-[11px] text-muted mt-2">
+          Authenticate requests by sending your key in an{" "}
+          <code className="text-white/80">x-api-key</code> header, e.g.
+        </p>
+        <code className="block text-[11px] text-muted/80 font-mono mt-1.5 bg-white/[0.03] rounded-lg px-3 py-2 overflow-x-auto whitespace-pre">
+          {`curl ${API_BASE_URL}/v1/mailboxes \\\n  -H "x-api-key: YOUR_KEY"`}
+        </code>
       </div>
 
       {/* Create Form */}

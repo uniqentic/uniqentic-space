@@ -14,4 +14,4 @@ COPY --from=backend-build /app/prisma ./prisma
 COPY --from=backend-build /app/node_modules ./node_modules
 COPY --from=backend-build /app/package.json ./
 EXPOSE 4000
-CMD ["sh", "-c", "npx prisma migrate deploy && node dist/main.js"]
+CMD ["sh", "-c", "npx prisma migrate deploy && node dist/src/main.js"]

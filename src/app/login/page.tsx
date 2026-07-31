@@ -1,19 +1,24 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { Mail, Lock, Eye, EyeOff, ArrowRight } from "lucide-react";
 import { useAppStore } from "@/lib/store";
+import OtpVerification from "@/components/auth/OtpVerification";
 
 export default function LoginPage() {
   const router = useRouter();
-  const { login, authError } = useAppStore();
+  const { login, authError, pendingOtp, verifyOtp, resendOtp, cancelOtp, isAuthenticated, authLoading } = useAppStore();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (isAuthenticated) router.push("/");
+  }, [isAuthenticated, router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -25,9 +30,7 @@ export default function LoginPage() {
     setLoading(true);
     try {
       const success = await login(email, password);
-      if (success) {
-        router.push("/");
-      } else {
+      if (!success) {
         setError(useAppStore.getState().authError || "Invalid email or password");
       }
     } catch (e: any) {
@@ -35,6 +38,37 @@ export default function LoginPage() {
     }
     setLoading(false);
   };
+
+  if (pendingOtp?.purpose === "login") {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-bg relative overflow-hidden">
+        <div className="glow-blue" style={{ top: "-50px", left: "10%" }} />
+        <div className="glow-violet" style={{ bottom: "-50px", right: "10%" }} />
+        <motion.div
+          initial={{ opacity: 0, y: 20, scale: 0.98 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+          className="w-full max-w-md mx-4"
+        >
+          <div className="text-center mb-8">
+            <div className="w-14 h-14 rounded-2xl brand-gradient flex items-center justify-center mx-auto mb-4 shadow-lg shadow-blue-500/20">
+              <Mail size={28} className="text-white" />
+            </div>
+            <h1 className="text-2xl font-semibold text-white">Uniqentic Space</h1>
+          </div>
+          <OtpVerification
+            email={pendingOtp.email}
+            title="Two-factor verification"
+            loading={authLoading}
+            error={authError}
+            onVerify={verifyOtp}
+            onResend={resendOtp}
+            onBack={cancelOtp}
+          />
+        </motion.div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-bg relative overflow-hidden">

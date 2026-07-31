@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { PrismaClient, UserRole, MailboxStatus, SecurityType, AuthType, InvStatus } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 

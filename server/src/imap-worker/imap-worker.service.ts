@@ -9,6 +9,7 @@ import { ImapFlow, FetchMessageObject } from 'imapflow';
 import { Worker, Queue } from 'bullmq';
 import * as crypto from 'crypto';
 import { simpleParser } from 'mailparser';
+import { decryptSecret, encryptBody } from '../common/config/credential-crypto';
 
 interface ActiveConnection {
   client: ImapFlow;
@@ -132,7 +133,7 @@ export class ImapWorkerService implements OnModuleDestroy, OnApplicationBootstra
     });
 
     const password = mailbox.credentialRef
-      ? this.decryptCredential(mailbox.credentialRef)
+      ? decryptSecret(mailbox.credentialRef)
       : '';
 
     const client = new ImapFlow({
@@ -415,7 +416,7 @@ export class ImapWorkerService implements OnModuleDestroy, OnApplicationBootstra
       const snippet = textBody
         ? textBody.replace(/\s+/g, ' ').trim().substring(0, 300)
         : (htmlBody ? htmlBody.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().substring(0, 300) : '');
-      const bodyRef = this.storeBody(displayBody);
+      const bodyRef = encryptBody(displayBody);
 
       // Parse recipients from envelope
       const toRecipients = envelope.to
@@ -566,35 +567,4 @@ export class ImapWorkerService implements OnModuleDestroy, OnApplicationBootstra
     }
   }
 
-  // ── Credential encryption helpers ────────────────────────────────
-
-  private decryptCredential(encryptedRef: string): string {
-    const algorithm = 'aes-256-gcm';
-    const key = Buffer.from(
-      process.env.CREDENTIAL_ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-      'hex',
-    );
-    const [ivHex, authTagHex, ciphertext] = encryptedRef.split(':');
-    const iv = Buffer.from(ivHex, 'hex');
-    const authTag = Buffer.from(authTagHex, 'hex');
-    const decipher = crypto.createDecipheriv(algorithm, key, iv);
-    decipher.setAuthTag(authTag);
-    let decrypted = decipher.update(ciphertext, 'hex', 'utf8');
-    decrypted += decipher.final('utf8');
-    return decrypted;
-  }
-
-  private storeBody(body: string): string {
-    const algorithm = 'aes-256-gcm';
-    const key = Buffer.from(
-      process.env.CREDENTIAL_ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-      'hex',
-    );
-    const iv = crypto.randomBytes(16);
-    const cipher = crypto.createCipheriv(algorithm, key, iv);
-    let encrypted = cipher.update(body, 'utf8', 'hex');
-    encrypted += cipher.final('hex');
-    const authTag = cipher.getAuthTag().toString('hex');
-    return `body:${iv.toString('hex')}:${authTag}:${encrypted}`;
-  }
 }

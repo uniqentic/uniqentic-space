@@ -9,7 +9,8 @@ import { PrismaService } from '../common/prisma/prisma.service';
 import { ImapWorkerService } from '../imap-worker/imap-worker.service';
 import { ImapFlow } from 'imapflow';
 import * as nodemailer from 'nodemailer';
-import * as crypto from 'crypto';
+import { encryptSecret, decryptSecret } from '../common/config/credential-crypto';
+import { assertPublicHost } from '../common/config/ssrf-guard';
 
 export interface CreateMailboxData {
   displayName: string;
@@ -36,6 +37,29 @@ export interface BulkImportResult {
   mailboxId?: string;
   error?: string;
 }
+
+/** Fields safe to return to clients — deliberately excludes credentialRef. */
+const SAFE_SELECT = {
+  id: true,
+  orgId: true,
+  displayName: true,
+  email: true,
+  imapHost: true,
+  imapPort: true,
+  imapSecurity: true,
+  smtpHost: true,
+  smtpPort: true,
+  smtpSecurity: true,
+  authType: true,
+  status: true,
+  lastSyncedAt: true,
+  tag: true,
+  folderScope: true,
+  signature: true,
+  dailySendLimit: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
 
 @Injectable()
 export class MailboxesService {
@@ -64,7 +88,7 @@ export class MailboxesService {
 
     // Encrypt and store credentials as a reference blob
     const credentialRef = data.password
-      ? this.encryptCredential(data.password)
+      ? encryptSecret(data.password)
       : null;
 
     const mailbox = await this.prisma.mailbox.create({
@@ -86,6 +110,7 @@ export class MailboxesService {
         dailySendLimit: data.dailySendLimit,
         status: 'SYNCING',
       },
+      select: SAFE_SELECT,
     });
 
     // Trigger IMAP sync for the new mailbox
@@ -105,35 +130,27 @@ export class MailboxesService {
     return this.prisma.mailbox.findMany({
       where: { orgId },
       orderBy: { createdAt: 'desc' },
-      select: {
-        id: true,
-        orgId: true,
-        displayName: true,
-        email: true,
-        imapHost: true,
-        imapPort: true,
-        imapSecurity: true,
-        smtpHost: true,
-        smtpPort: true,
-        smtpSecurity: true,
-        authType: true,
-        status: true,
-        lastSyncedAt: true,
-        tag: true,
-        dailySendLimit: true,
-        createdAt: true,
-        updatedAt: true,
-      },
+      select: SAFE_SELECT,
     });
   }
 
   /**
-   * Get a single mailbox by ID, scoped to the organization.
+   * Get a single mailbox by ID, scoped to the organization. Never returns credentialRef.
    */
   async findOne(orgId: string, id: string) {
     const mailbox = await this.prisma.mailbox.findFirst({
       where: { id, orgId },
+      select: SAFE_SELECT,
     });
+    if (!mailbox) {
+      throw new NotFoundException(`Mailbox "${id}" not found`);
+    }
+    return mailbox;
+  }
+
+  /** Internal-only lookup that includes the encrypted credential — never expose this to a controller response. */
+  private async findOneWithCredential(orgId: string, id: string) {
+    const mailbox = await this.prisma.mailbox.findFirst({ where: { id, orgId } });
     if (!mailbox) {
       throw new NotFoundException(`Mailbox "${id}" not found`);
     }
@@ -152,7 +169,7 @@ export class MailboxesService {
     // If a new password is provided, re-encrypt credentials
     const updateData: any = { ...safeData };
     if (data.password) {
-      updateData.credentialRef = this.encryptCredential(data.password);
+      updateData.credentialRef = encryptSecret(data.password);
       delete updateData.password;
     }
 
@@ -164,6 +181,7 @@ export class MailboxesService {
     return this.prisma.mailbox.update({
       where: { id },
       data: updateData,
+      select: SAFE_SELECT,
     });
   }
 
@@ -180,23 +198,27 @@ export class MailboxesService {
    * Test IMAP and SMTP connectivity for a mailbox.
    * Returns which connections succeeded and any error details.
    */
-  async testConnection(id: string): Promise<{
+  async testConnection(orgId: string, id: string): Promise<{
     imapOk: boolean;
     smtpOk: boolean;
     error?: string;
   }> {
-    const mailbox = await this.prisma.mailbox.findUnique({ where: { id } });
-    if (!mailbox) {
-      throw new NotFoundException(`Mailbox "${id}" not found`);
-    }
+    const mailbox = await this.findOneWithCredential(orgId, id);
 
     const password = mailbox.credentialRef
-      ? this.decryptCredential(mailbox.credentialRef)
+      ? decryptSecret(mailbox.credentialRef)
       : '';
 
     let imapOk = false;
     let smtpOk = false;
     let error: string | undefined;
+
+    try {
+      await assertPublicHost(mailbox.imapHost);
+      await assertPublicHost(mailbox.smtpHost);
+    } catch (err: any) {
+      return { imapOk: false, smtpOk: false, error: err.message };
+    }
 
     // Test IMAP
     const imapClient = new ImapFlow({
@@ -268,9 +290,9 @@ export class MailboxesService {
   /**
    * Return mailbox health status including last sync timestamp.
    */
-  async getHealth(id: string) {
-    const mailbox = await this.prisma.mailbox.findUnique({
-      where: { id },
+  async getHealth(orgId: string, id: string) {
+    const mailbox = await this.prisma.mailbox.findFirst({
+      where: { id, orgId },
       select: {
         id: true,
         email: true,
@@ -289,32 +311,5 @@ export class MailboxesService {
       lastSyncedAt: mailbox.lastSyncedAt,
       healthy: mailbox.status === 'SYNCED',
     };
-  }
-
-  // ── Private helpers ──────────────────────────────────────────────
-
-  private encryptCredential(plaintext: string): string {
-    const algorithm = 'aes-256-gcm';
-    const key = Buffer.from(process.env.CREDENTIAL_ENCRYPTION_KEY ?? process.env.ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex');
-    const iv = crypto.randomBytes(16);
-    const cipher = crypto.createCipheriv(algorithm, key, iv);
-    let encrypted = cipher.update(plaintext, 'utf8', 'hex');
-    encrypted += cipher.final('hex');
-    const authTag = cipher.getAuthTag().toString('hex');
-    // Format: iv:authTag:ciphertext
-    return `${iv.toString('hex')}:${authTag}:${encrypted}`;
-  }
-
-  private decryptCredential(encryptedRef: string): string {
-    const algorithm = 'aes-256-gcm';
-    const key = Buffer.from(process.env.CREDENTIAL_ENCRYPTION_KEY ?? process.env.ENCRYPTION_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex');
-    const [ivHex, authTagHex, ciphertext] = encryptedRef.split(':');
-    const iv = Buffer.from(ivHex, 'hex');
-    const authTag = Buffer.from(authTagHex, 'hex');
-    const decipher = crypto.createDecipheriv(algorithm, key, iv);
-    decipher.setAuthTag(authTag);
-    let decrypted = decipher.update(ciphertext, 'hex', 'utf8');
-    decrypted += decipher.final('utf8');
-    return decrypted;
   }
 }

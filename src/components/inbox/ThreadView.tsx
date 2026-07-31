@@ -21,9 +21,21 @@ import {
   Star,
   Eye,
   EyeOff,
+  Tag,
 } from "lucide-react";
 import { format } from "date-fns";
 import { useAppStore } from "@/lib/store";
+
+const AVAILABLE_LABELS = [
+  "Important",
+  "Sales",
+  "Support",
+  "Bug",
+  "Internal",
+  "Finance",
+  "Partnerships",
+  "Urgent",
+];
 
 export default function ThreadView() {
   const {
@@ -37,6 +49,7 @@ export default function ThreadView() {
     moveMessage,
     markMessage,
     toggleStar,
+    updateLabels,
   } = useAppStore();
 
   const [replyText, setReplyText] = useState("");
@@ -45,7 +58,9 @@ export default function ThreadView() {
   const [replyAttachments, setReplyAttachments] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: "success" | "error" } | null>(null);
+  const [labelPickerOpen, setLabelPickerOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const replyFileInputRef = useRef<HTMLInputElement>(null);
 
   const thread = threads.find((t) => t.id === activeThreadId);
   const mailbox = thread
@@ -66,6 +81,16 @@ export default function ThreadView() {
       // If body is just the snippet (not yet loaded), fetch the full body
       if (!msg.body || msg.body === msg.snippet || msg.body.length < msg.snippet.length + 10) {
         loadFullMessage(msg.id);
+      }
+    }
+  }, [activeThreadId, thread?.id]);
+
+  // Mark unread messages as read when their thread is opened
+  useEffect(() => {
+    if (!thread) return;
+    for (const msg of thread.messages) {
+      if (!msg.isRead) {
+        markMessage(msg.id, true);
       }
     }
   }, [activeThreadId, thread?.id]);
@@ -192,6 +217,14 @@ export default function ThreadView() {
     toggleStar(thread.id);
   }, [thread, toggleStar]);
 
+  const handleToggleLabel = useCallback((label: string) => {
+    if (!thread) return;
+    const next = thread.labels.includes(label)
+      ? thread.labels.filter((l) => l !== label)
+      : [...thread.labels, label];
+    updateLabels(thread.id, next);
+  }, [thread, updateLabels]);
+
   if (!thread) {
     return (
       <div className="flex-1 flex items-center justify-center relative">
@@ -237,15 +270,52 @@ export default function ThreadView() {
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="text-lg font-semibold text-white">{thread.subject}</h2>
-            <div className="flex items-center gap-2 mt-1">
+            <div className="flex items-center gap-2 mt-1 flex-wrap">
               {thread.labels.map((label) => (
-                <span
+                <button
                   key={label}
-                  className="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.06] text-muted border border-white/[0.06]"
+                  onClick={() => handleToggleLabel(label)}
+                  className="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.06] text-muted border border-white/[0.06] hover:border-red-500/30 hover:text-red-300 transition-glass"
+                  title="Click to remove label"
                 >
-                  {label}
-                </span>
+                  {label} ×
+                </button>
               ))}
+              <div className="relative">
+                <button
+                  onClick={() => setLabelPickerOpen((v) => !v)}
+                  className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-white/[0.03] text-muted border border-dashed border-white/[0.12] hover:text-white hover:border-white/30 transition-glass"
+                >
+                  <Tag size={10} /> Label
+                </button>
+                <AnimatePresence>
+                  {labelPickerOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -4, scale: 0.97 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                      transition={{ duration: 0.12 }}
+                      className="absolute left-0 top-full mt-1 z-50 glass rounded-xl py-1.5 min-w-[160px] shadow-xl border border-white/10"
+                    >
+                      {AVAILABLE_LABELS.map((label) => {
+                        const active = thread.labels.includes(label);
+                        return (
+                          <button
+                            key={label}
+                            onClick={() => handleToggleLabel(label)}
+                            className={`w-full text-left px-3 py-1.5 text-xs transition-colors flex items-center justify-between ${
+                              active ? "text-blue-400 bg-blue-500/10" : "text-muted hover:text-text hover:bg-white/5"
+                            }`}
+                          >
+                            {label}
+                            {active && <span className="text-blue-400">✓</span>}
+                          </button>
+                        );
+                      })}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
             </div>
           </div>
           <div className="flex items-center gap-1">
@@ -438,24 +508,32 @@ export default function ThreadView() {
           />
           <div className="flex items-center justify-between mt-2">
             <div className="flex items-center gap-1">
-              <label
-                className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass cursor-pointer relative overflow-hidden"
+              <button
+                type="button"
+                onClick={() => replyFileInputRef.current?.click()}
+                className="p-2 rounded-lg text-muted hover:text-white hover:bg-white/[0.06] transition-glass"
                 title="Attach files"
               >
                 <Paperclip size={14} />
-                <input
-                  type="file"
-                  multiple
-                  onChange={(e) => {
-                    const files = e.target.files;
-                    if (files) {
-                      setReplyAttachments((prev) => [...prev, ...Array.from(files)]);
-                    }
-                    e.target.value = "";
-                  }}
-                  className="absolute inset-0 opacity-0 cursor-pointer"
-                />
-              </label>
+              </button>
+              <input
+                ref={replyFileInputRef}
+                type="file"
+                multiple
+                onChange={(e) => {
+                  const files = e.target.files;
+                  // eslint-disable-next-line no-console
+                  console.log("[reply] file input change fired, files:", files?.length ?? 0, files ? Array.from(files).map((f) => f.name) : []);
+                  if (files && files.length > 0) {
+                    setReplyAttachments((prev) => [...prev, ...Array.from(files)]);
+                    showToast(`Attached: ${Array.from(files).map((f) => f.name).join(", ")}`, "success");
+                  } else {
+                    console.warn("[reply] file input change fired but files list is empty");
+                  }
+                  e.target.value = "";
+                }}
+                className="hidden"
+              />
             </div>
             <button
               onClick={handleSend}

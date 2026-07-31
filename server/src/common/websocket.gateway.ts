@@ -8,8 +8,7 @@ import {
 import { Logger } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import * as jwt from 'jsonwebtoken';
-
-const JWT_SECRET = process.env.JWT_SECRET ?? 'dev-secret-change-me';
+import { JWT_SECRET, CORS_ORIGINS } from './config/env';
 
 /**
  * WebSocket gateway for real-time event streaming.
@@ -24,7 +23,7 @@ const JWT_SECRET = process.env.JWT_SECRET ?? 'dev-secret-change-me';
 @WSGateway({
   namespace: '/v1/stream',
   cors: {
-    origin: process.env.CORS_ORIGIN ?? '*',
+    origin: CORS_ORIGINS,
     methods: ['GET', 'POST'],
     credentials: true,
   },

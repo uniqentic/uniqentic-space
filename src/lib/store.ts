@@ -107,8 +107,13 @@ interface AppState {
   isAuthenticated: boolean;
   authLoading: boolean;
   authError: string | null;
+  pendingOtp: { otpId: string; email: string; purpose: 'signup' | 'login' } | null;
   login: (email: string, password: string) => Promise<boolean>;
   signup: (name: string, email: string, password: string, orgName: string) => Promise<boolean>;
+  verifyOtp: (code: string) => Promise<boolean>;
+  resendOtp: () => Promise<void>;
+  cancelOtp: () => void;
+  setTwoFactorEnabled: (password: string, enabled: boolean) => Promise<boolean>;
   logout: () => void;
   checkAuth: () => Promise<void>;
 
@@ -139,12 +144,14 @@ interface AppState {
   setActiveNav: (nav: NavItem) => void;
   setActiveMailbox: (id: string | null) => void;
   setActiveThread: (id: string | null) => void;
-  sendEmail: (data: { mailboxId: string; to: string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; inReplyTo?: string; threadId?: string; references?: string; attachments?: Array<{ filename: string; content: string; contentType: string }> }) => Promise<void>;
+  sendEmail: (data: { mailboxId: string; to: string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; inReplyTo?: string; threadId?: string; references?: string; draftId?: string; attachments?: Array<{ filename: string; content: string; contentType: string }> }) => Promise<void>;
   loadFullMessage: (messageId: string) => Promise<void>;
   markMessage: (id: string, isRead: boolean) => Promise<void>;
   moveMessage: (id: string, targetFolder: string) => Promise<void>;
   deleteMessage: (id: string) => Promise<void>;
   toggleStar: (threadId: string) => void;
+  saveDraft: (data: { draftId?: string; mailboxId: string; to?: string[]; cc?: string[]; bcc?: string[]; subject?: string; body?: string; attachments?: Array<{ filename: string; content: string; contentType: string }> }) => Promise<string | null>;
+  updateLabels: (threadId: string, labels: string[]) => Promise<void>;
 
   // API Keys
   apiKeys: ApiKey[];
@@ -156,11 +163,11 @@ interface AppState {
 
   // UI
   composeOpen: boolean;
-  composeDraft: { to?: string; cc?: string; subject?: string; body?: string } | null;
+  composeDraft: { to?: string; cc?: string; subject?: string; body?: string; draftId?: string; mailboxId?: string } | null;
   commandPaletteOpen: boolean;
   settingsOpen: boolean;
   setComposeOpen: (open: boolean) => void;
-  setComposeDraft: (draft: { to?: string; cc?: string; subject?: string; body?: string } | null) => void;
+  setComposeDraft: (draft: { to?: string; cc?: string; subject?: string; body?: string; draftId?: string; mailboxId?: string } | null) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
 }
@@ -172,16 +179,24 @@ export const useAppStore = create<AppState>((set, get) => ({
   authLoading: true,
   authError: null,
 
+  pendingOtp: null,
+
   login: async (email: string, password: string) => {
     set({ authLoading: true, authError: null });
     try {
       const data = await api.login(email, password);
+
+      if (data.requiresOtp && data.otpId && data.email) {
+        set({ authLoading: false, pendingOtp: { otpId: data.otpId, email: data.email, purpose: 'login' } });
+        return true;
+      }
+
       const user = {
         ...data.user,
         role: (data.user.role || 'member').toLowerCase(),
         orgName: data.user.organization?.name || '',
       };
-      set({ user, isAuthenticated: true, authLoading: false });
+      set({ user, isAuthenticated: true, authLoading: false, pendingOtp: null });
       get().loadMailboxes();
       get().loadTeam();
       get().loadApiKeys();
@@ -201,12 +216,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ authLoading: true, authError: null });
     try {
       const data = await api.signup(name, email, password, orgName);
-      const user = {
-        ...data.user,
-        role: (data.user.role || 'owner').toLowerCase(),
-        orgName: orgName,
-      };
-      set({ user, isAuthenticated: true, authLoading: false });
+      set({ authLoading: false, pendingOtp: { otpId: data.otpId, email: data.email, purpose: 'signup' } });
       return true;
     } catch (e: any) {
       const msg = e.message || 'Signup failed';
@@ -221,12 +231,62 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  verifyOtp: async (code: string) => {
+    const { pendingOtp } = get();
+    if (!pendingOtp) return false;
+    set({ authLoading: true, authError: null });
+    try {
+      const data = pendingOtp.purpose === 'signup'
+        ? await api.verifySignupOtp(pendingOtp.otpId, code)
+        : await api.verifyLoginOtp(pendingOtp.otpId, code);
+      const user = {
+        ...data.user,
+        role: (data.user.role || 'member').toLowerCase(),
+        orgName: data.user.organization?.name || '',
+      };
+      set({ user, isAuthenticated: true, authLoading: false, pendingOtp: null });
+      get().loadMailboxes();
+      get().loadTeam();
+      get().loadApiKeys();
+      return true;
+    } catch (e: any) {
+      set({ authError: e.message || 'Invalid or expired code', authLoading: false });
+      return false;
+    }
+  },
+
+  resendOtp: async () => {
+    const { pendingOtp } = get();
+    if (!pendingOtp) return;
+    set({ authError: null });
+    try {
+      const data = await api.resendOtp(pendingOtp.otpId);
+      set({ pendingOtp: { ...pendingOtp, otpId: data.otpId } });
+    } catch (e: any) {
+      set({ authError: e.message || 'Failed to resend code' });
+    }
+  },
+
+  cancelOtp: () => set({ pendingOtp: null, authError: null }),
+
+  setTwoFactorEnabled: async (password: string, enabled: boolean) => {
+    try {
+      await api.setTwoFactorEnabled(password, enabled);
+      set((state) => ({ user: state.user ? { ...state.user, twoFaEnabled: enabled } : state.user }));
+      return true;
+    } catch (e: any) {
+      set({ authError: e.message || 'Failed to update two-factor setting' });
+      return false;
+    }
+  },
+
   logout: () => {
     api.logout();
     set({
       user: null,
       isAuthenticated: false,
       authLoading: false,
+      pendingOtp: null,
       mailboxes: [],
       threads: [],
       teamMembers: [],
@@ -503,6 +563,34 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (e: any) {
       set({ mailError: e.message || 'Failed to send email' });
       throw e;
+    }
+  },
+
+  saveDraft: async (data) => {
+    set({ mailError: null });
+    try {
+      const { draftId, ...rest } = data;
+      const result = draftId
+        ? await api.updateDraft(draftId, rest)
+        : await api.saveDraft(rest);
+      await get().refreshMessages();
+      return result.id;
+    } catch (e: any) {
+      set({ mailError: e.message || 'Failed to save draft' });
+      return null;
+    }
+  },
+
+  updateLabels: async (threadId: string, labels: string[]) => {
+    try {
+      await api.updateLabels(threadId, labels);
+      set((state) => ({
+        threads: state.threads.map((t) =>
+          t.id === threadId ? { ...t, labels } : t
+        ),
+      }));
+    } catch (e: any) {
+      set({ mailError: e.message || 'Failed to update labels' });
     }
   },
 
