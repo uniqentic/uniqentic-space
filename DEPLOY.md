@@ -1,187 +1,163 @@
-# Uniqentic Space — Deployment Guide
+# Deploying Uniqentic Space to uniqentic.space (Oracle Cloud Always-Free)
 
-## Quick Start (Local Testing with Docker)
+## Part 1 — Create the VM (Oracle Cloud Console, in your browser)
+
+1. Log into https://cloud.oracle.com
+2. Left menu → **Compute** → **Instances** → **Create Instance**
+3. Name: `uniqentic-space`
+4. **Image and shape** → Edit:
+   - Image: **Ubuntu 22.04**
+   - Shape: click **Change Shape** → **Ampere** → **VM.Standard.A1.Flex** → set **2 OCPUs / 12 GB RAM** (stays inside the Always Free allowance of 4 OCPU/24GB total — leaves room to grow later)
+5. **Add SSH keys**: choose "Generate a key pair for me" and **download both keys** — you need the private key to connect.
+6. **Networking**: leave the default VCN, keep **"Assign a public IPv4 address"** checked.
+7. Click **Create**. Once the instance state is **Running**, copy its **Public IP address** from the instance detail page.
+
+### Open the firewall (Oracle Security List)
+On the instance detail page → subnet link → **Security Lists** → default security list → **Add Ingress Rules**. Add two rules (Source CIDR `0.0.0.0/0`, protocol TCP):
+- Destination Port `80`
+- Destination Port `443`
+
+(Port 22/SSH is already open by default.)
+
+## Part 2 — Point uniqentic.space at the VM (Hostinger DNS)
+
+1. Hostinger → **Domains** → `uniqentic.space` → **DNS / Nameservers** → **Manage DNS records**
+2. Remove any default A/CNAME records on `@` and `www`, then add:
+
+   | Type | Name | Value | TTL |
+   |---|---|---|---|
+   | A | `@` | `<your VM public IP>` | 3600 |
+   | A | `www` | `<your VM public IP>` | 3600 |
+
+3. Wait for propagation, check with `dig +short uniqentic.space` until it returns your VM's IP.
+
+## Part 3 — Connect and prepare the server
 
 ```bash
-# 1. Copy environment file
+chmod 600 ~/Downloads/ssh-key-*.key
+ssh -i ~/Downloads/ssh-key-*.key ubuntu@<your VM public IP>
+```
+
+On the VM:
+
+```bash
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y git iptables-persistent
+
+# Docker + Compose plugin
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker $USER
+newgrp docker
+
+# Oracle's Ubuntu image firewalls with iptables directly (not ufw) —
+# open 80/443 there in addition to the Security List rule above.
+sudo iptables -I INPUT -p tcp --dport 80 -j ACCEPT
+sudo iptables -I INPUT -p tcp --dport 443 -j ACCEPT
+sudo netfilter-persistent save
+```
+
+## Part 4 — Get the code and configure secrets
+
+```bash
+git clone https://github.com/uniqentic/uniqentic-space.git
+cd uniqentic-space
 cp .env.example .env
-
-# 2. Start all services
-docker compose up -d
-
-# 3. Run migrations + seed
-docker compose exec backend npx prisma migrate deploy
-docker compose exec backend npm run seed
-
-# 4. Open the app
-open http://localhost
-# Login: alex@uniqentic.com / demo1234
 ```
 
-## DigitalOcean Deployment (Production)
-
-### Step 1: Create a Droplet
+Generate strong secrets:
 
 ```bash
-# Recommended: $24/mo Droplet (4GB RAM, 2 vCPU)
-# Ubuntu 22.04 LTS
-# Region: Choose closest to your users
-
-# SSH into your new server
-ssh root@YOUR_SERVER_IP
+openssl rand -hex 32       # → JWT_SECRET
+openssl rand -hex 32       # → CREDENTIAL_ENCRYPTION_KEY
+openssl rand -base64 24    # → POSTGRES_PASSWORD
+openssl rand -base64 24    # → REDIS_PASSWORD
 ```
 
-### Step 2: Server Setup
+Edit `.env` (`nano .env`) and fill in:
+- `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `JWT_SECRET`, `CREDENTIAL_ENCRYPTION_KEY` — the values just generated
+- `OTP_SMTP_PASSWORD` — the real password for `noreply@uniqentic.space`
+- Leave `CORS_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL` as `https://uniqentic.space` (already correct in the template)
+
+## Part 5 — First boot (HTTP only, to obtain the SSL certificate)
 
 ```bash
-# Clone the repo
-git clone https://github.com/YOUR-org/uniqentic-space.git /opt/uniqentic-space
-cd /opt/uniqentic-space
-
-# Run the setup script
-./deploy.sh setup
+docker compose up -d --build postgres redis backend frontend nginx
+docker compose ps   # everything should show "Up" / "healthy"
 ```
 
-This script:
-- Installs Docker & Docker Compose
-- Creates `.env` from `.env.example`
-- Configures UFW firewall (ports 22, 80, 443)
-
-### Step 3: Configure Secrets
-
+Visit `http://uniqentic.space` — the app should load over plain HTTP. If not:
 ```bash
-nano .env
+docker compose logs backend --tail=50
+docker compose logs nginx --tail=50
 ```
 
-**CRITICAL — Change ALL these values:**
-- `POSTGRES_PASSWORD` — strong 16+ char password
-- `REDIS_PASSWORD` — different strong password
-- `JWT_SECRET` — random 64+ char string (`openssl rand -base64 48`)
-- `ENCRYPTION_KEY` — exactly 32 chars (`openssl rand -hex 16`)
-- `SERVER_NAME` — your domain (e.g. `app.uniqenticspace.com`)
-- `CORS_ORIGIN` — your domain URLs
-- `NEXT_PUBLIC_API_URL` — your API URL
-- SMTP credentials — for sending invitation emails
-
-### Step 4: Deploy
+## Part 6 — Get a real SSL certificate (Let's Encrypt)
 
 ```bash
-./deploy.sh deploy
+docker compose run --rm certbot certonly \
+  --webroot -w /var/www/certbot \
+  -d uniqentic.space -d www.uniqentic.space \
+  --email you@uniqentic.com --agree-tos --no-eff-email
 ```
 
-### Step 5: SSL Certificate (Let's Encrypt)
+Then switch nginx to the HTTPS config and reload:
 
 ```bash
-# Install certbot
-apt install certbot
-
-# Get certificate
-certbot certonly --standalone -d app.uniqenticspace.com -d api.uniqenticspace.com
-
-# Copy certs to nginx directory
-cp /etc/letsencrypt/live/app.uniqenticspace.com/fullchain.pem nginx/ssl/
-cp /etc/letsencrypt/live/app.uniqenticspace.com/privkey.pem nginx/ssl/
-
-# Uncomment SSL lines in nginx/nginx.conf
-nano nginx/nginx.conf
-
-# Restart nginx
+cp nginx/nginx.https.conf nginx/nginx.conf
 docker compose restart nginx
-
-# Set up auto-renewal
-echo "0 0 * * * certbot renew --quiet && cp /etc/letsencrypt/live/app.uniqenticspace.com/*.pem /opt/uniqentic-space/nginx/ssl/ && docker compose restart nginx" | crontab -
 ```
 
-### Step 6: Seed & Test
+Visit `https://uniqentic.space` — it should load over HTTPS with a valid padlock.
 
+### Auto-renew the certificate
+Certs expire every 90 days:
 ```bash
-# Seed the database
-./deploy.sh seed
-
-# Check everything is running
-./deploy.sh logs
+( crontab -l 2>/dev/null; echo "0 3 * * * cd ~/uniqentic-space && docker compose run --rm certbot renew --webroot -w /var/www/certbot && docker compose restart nginx" ) | crontab -
 ```
 
-## Database Management
+## Part 7 — Verify every feature end-to-end
 
-### Migrations (after schema changes)
+1. **Signup + OTP**: sign up at `https://uniqentic.space/signup` → confirm the 6-digit code arrives within ~30s → confirm it logs you in.
+2. **2FA**: Settings → Security → enable 2FA → log out → log back in → confirm a login code is required and emailed.
+3. **Add a mailbox**: connect one real mailbox and confirm INBOX/Sent sync.
+4. **Compose + attach**: send yourself a test email with an attachment; confirm it arrives intact.
+5. **Reply threading**: reply from the other side; confirm it threads instead of appearing as a new conversation.
+6. **Save draft**: start a compose, save as draft, reopen it from Drafts.
+7. **Labels**: add a label to a thread.
+8. **API key**: Settings → API Keys → copy the base URL shown, test:
+   ```bash
+   curl -H "x-api-key: <your key>" https://uniqentic.space/v1/mailboxes
+   ```
 
-```bash
-# Generate a new migration
-cd server
-npx prisma migrate dev --name your_migration_name
+## Ongoing maintenance
+- **Deploy an update**: `git pull && docker compose up -d --build` (or `./deploy.sh deploy`, which does the same plus runs migrations)
+- **DB backup**: `docker compose exec postgres pg_dump -U uniqentic uniqentic_space > backup-$(date +%F).sql` — copy this off the VM regularly (e.g. to your own machine or object storage); a backup that only lives on the same disk as the database doesn't protect against disk failure.
+- **Logs**: `docker compose logs -f backend` / `frontend` / `nginx`
+- **OS security updates**: `sudo apt update && sudo apt upgrade -y` monthly; `sudo reboot` if a kernel update was applied
 
-# Apply migrations on server
-./deploy.sh migrate
-```
-
-### Backup
-
-```bash
-# Manual backup
-docker compose exec postgres pg_dump -U uniqentic uniqentic_space > backup.sql
-
-# Scheduled daily backups (add to crontab)
-echo "0 2 * * * docker compose -f /opt/uniqentic-space/docker-compose.yml exec -T postgres pg_dump -U uniqentic uniqentic_space | gzip > /opt/uniqentic-space/backups/db-$(date +\%Y\%m\%d).sql.gz" | crontab -
-```
-
-### Restore
-
-```bash
-gunzip backup.sql.gz
-docker compose exec -T postgres psql -U uniqentic uniqentic_space < backup.sql
-```
-
-## Architecture Overview
+## Architecture
 
 ```
 ┌─────────────────────────────────────────────┐
-│              Nginx (Port 80/443)             │
-│           Reverse Proxy + SSL                │
-├──────────────┬──────────────────────────────┤
-│   / → Next.js Frontend (Port 3000)          │
-│   /v1/ → NestJS Backend (Port 4000)         │
-│   /v1/stream → WebSocket Gateway            │
-├──────────────┴──────────────────────────────┤
-│                                             │
-│  ┌──────────┐  ┌──────────┐  ┌───────────┐ │
-│  │PostgreSQL│  │  Redis   │  │ IMAP Sync │ │
-│  │  (Data)  │  │ (Queue)  │  │  Workers  │ │
-│  └──────────┘  └──────────┘  └───────────┘ │
-└─────────────────────────────────────────────┘
+│         Nginx (Port 80 → 443 redirect)       │
+│           Reverse Proxy + Let's Encrypt      │
+├──────────────┬───────────────────────────────┤
+│   / → Next.js Frontend (Port 3000)           │
+│   /v1/ → NestJS Backend (Port 4000)          │
+│   /v1/stream → WebSocket Gateway             │
+├──────────────┴───────────────────────────────┤
+│  ┌──────────┐  ┌──────────┐  ┌────────────┐ │
+│  │PostgreSQL│  │  Redis   │  │ IMAP Sync  │ │
+│  │  (Data)  │  │ (Queue)  │  │  Workers   │ │
+│  └──────────┘  └──────────┘  └────────────┘ │
+└───────────────────────────────────────────────┘
 ```
 
-## API Endpoints
-
-| Method | Path | Purpose |
-|--------|------|---------|
-| POST | /v1/auth/signup | Create account + org |
-| POST | /v1/auth/login | Login, get JWT |
-| POST | /v1/auth/invite | Invite team member |
-| GET | /v1/auth/me | Current user profile |
-| POST | /v1/mailboxes | Add mailbox |
-| GET | /v1/mailboxes | List mailboxes |
-| POST | /v1/mailboxes/:id/test | Test IMAP/SMTP connection |
-| POST | /v1/mailboxes/bulk-import | Bulk XLSX import |
-| GET | /v1/mailboxes/:id/messages | List messages |
-| POST | /v1/messages/send | Send email |
-| GET | /v1/messages/search | Cross-mailbox search |
-| GET | /v1/team/members | List team members |
-| PATCH | /v1/team/members/:id/role | Change role |
-| POST | /v1/api-keys | Generate scoped key |
-| DELETE | /v1/api-keys/:id | Revoke key |
-| WS | /v1/stream | Real-time events |
-
-## Security Checklist
-
-- ✅ Mailbox credentials encrypted (AES-256-GCM)
-- ✅ API keys stored as bcrypt hashes only
-- ✅ JWT auth on all endpoints
-- ✅ Role-based access control (Owner/Admin/Member/Viewer)
-- ✅ Rate limiting via Nginx + NestJS Throttler
-- ✅ CORS configured per environment
-- ✅ Audit logging on all sensitive actions
-- ✅ Bulk import files encrypted + auto-deleted
-- ✅ TLS on IMAP/SMTP by default
-- ✅ 2FA support in user model
-- ✅ Session management with token invalidation
+## Security checklist (already in place)
+- Mailbox credentials encrypted at rest (AES-256-GCM)
+- API keys stored as bcrypt hashes only, never returned after creation
+- JWT auth + server-side session invalidation on logout
+- Rate limiting via NestJS Throttler (per-route, doesn't block normal traffic)
+- CORS restricted to `CORS_ORIGIN`
+- Signup email verification + optional email-based 2FA
+- Postgres/Redis/backend/frontend ports bound to `127.0.0.1` only — not reachable from the internet, only via nginx
